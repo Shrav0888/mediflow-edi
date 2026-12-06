@@ -1,47 +1,138 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import './App.css'
-
-const startingAppointments = [
-  { id: 1, patient: 'Aarav Mehta', doctor: 'Dr. N. Shah', date: '2026-11-27', time: '09:30', status: 'Confirmed', token: 1, wait: 0 },
-  { id: 2, patient: 'Priya Sharma', doctor: 'Dr. A. Rao', date: '2026-11-27', time: '10:15', status: 'Waiting', token: 2, wait: 15 },
-  { id: 3, patient: 'Kabir Patil', doctor: 'Dr. N. Shah', date: '2026-11-27', time: '11:00', status: 'Confirmed', token: 3, wait: 30 },
-]
+import LoginPage from './pages/LoginPage'
+import { apiRequest } from './api'  
+import PatientHome from './pages/PatientHome'
 
 function App() {
+  const [user, setUser] = useState(null)
+  const [checkingSession, setCheckingSession] = useState(true)
   const [activePage, setActivePage] = useState('Overview')
-  const [appointments, setAppointments] = useState(startingAppointments)
-  const [nextToken, setNextToken] = useState(4)
+  const [appointments, setAppointments] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
   const [bookingOpen, setBookingOpen] = useState(false)
   const [notice, setNotice] = useState('')
 
-  function addAppointment(event) {
+  const canBookAppointments = user?.role === 'receptionist'
+
+  useEffect(() => {
+    let active = true
+
+    apiRequest('/auth/me')
+      .then(({ user: currentUser }) => {
+        if (active) setUser(currentUser)
+      })
+      .catch(() => {
+        if (active) setUser(null)
+      })
+      .finally(() => {
+        if (active) setCheckingSession(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+
+    if (!user || user.role === 'patient') {
+      setAppointments([])
+      setLoading(false)
+      return () => {
+        active = false
+      }
+    }
+
+    setLoading(true)
+    apiRequest('/appointments')
+      .then((data) => {
+        if (active) {
+          setAppointments(data)
+          setError('')
+        }
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [user])
+
+  async function addAppointment(event) {
     event.preventDefault()
 
     const form = event.currentTarget
     const formData = new FormData(form)
 
-    const newAppointment = {
-      id: Date.now(),
-      patient: formData.get('patient').trim(),
-      doctor: formData.get('doctor'),
-      date: formData.get('date'),
-      time: formData.get('time'),
-      status: 'Waiting',
-      token: nextToken,
-      wait: appointments.filter((item) => item.status === 'Waiting').length * 15,
-    }
+    setSubmitting(true)
+    setError('')
 
-    setAppointments((current) => [...current, newAppointment])
-    setNextToken((current) => current + 1)
-    setNotice(`Appointment booked for ${newAppointment.patient}.`)
-    setBookingOpen(false)
-    setActivePage('Appointments')
-    form.reset()
+    try {
+      const newAppointment = await apiRequest('/appointments', {
+        method: 'POST',
+        body: JSON.stringify({
+          patient_name: formData.get('patient').trim(),
+          doctor: formData.get('doctor'),
+          date: formData.get('date'),
+          time: formData.get('time'),
+        }),
+      })
+
+      setAppointments((current) => [...current, newAppointment])
+      setNotice(`Appointment booked for ${newAppointment.patient}.`)
+      setBookingOpen(false)
+      setActivePage('Appointments')
+      form.reset()
+    } catch (requestError) {
+      setError(requestError.message || 'Could not connect to the MediFlow backend.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function handleSignOut() {
+    try {
+      await apiRequest('/auth/logout', { method: 'POST' })
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setUser(null)
+      setAppointments([])
+      setBookingOpen(false)
+      setNotice('')
+    }
   }
 
   const waitingAppointments = appointments.filter(
     (appointment) => appointment.status === 'Waiting',
   )
+
+  const todayLabel = new Intl.DateTimeFormat('en-IN', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+  }).format(new Date()).toUpperCase()
+
+  if (checkingSession) {
+    return <main style={{ padding: 32 }}>Checking sign-in…</main>
+  }
+
+  if (!user) {
+    return <LoginPage onSignedIn={setUser} />
+  }
+
+  if (user.role === 'patient') {
+  return <PatientHome user={user} onSignOut={handleSignOut} />
+}
 
   return (
     <div className="app-shell">
@@ -50,7 +141,7 @@ function App() {
           <div className="brand-mark">M</div>
           <div>
             <strong>MediFlow</strong>
-            <span>Clinic management</span>
+            <span>Clinic management · {user.role}</span>
           </div>
         </div>
 
@@ -87,13 +178,27 @@ function App() {
       <main className="main-content">
         <header className="topbar">
           <div>
-            <span className="eyebrow">FRIDAY, NOVEMBER 27</span>
+            <span className="eyebrow">{todayLabel}</span>
             <h1>{bookingOpen ? 'Book an appointment' : activePage}</h1>
           </div>
-          <button className="profile-button" aria-label="User profile">SN</button>
+          <div>
+            <button className="profile-button" aria-label="Signed-in user">
+              {user.full_name
+                .split(' ')
+                .map((part) => part[0])
+                .join('')
+                .slice(0, 2)
+                .toUpperCase()}
+            </button>
+            {' '}
+            <button className="text-button" onClick={handleSignOut}>
+              Sign out
+            </button>
+          </div>
         </header>
 
         {notice && <div className="notice">{notice}</div>}
+        {error && <p className="api-error" role="alert">{error}</p>}
 
         {bookingOpen ? (
           <section className="booking-panel">
@@ -129,8 +234,8 @@ function App() {
                 Time
                 <input name="time" type="time" required />
               </label>
-              <button className="primary-button form-submit" type="submit">
-                Confirm appointment
+              <button className="primary-button form-submit" type="submit" disabled={submitting}>
+                {submitting ? 'Saving...' : 'Confirm appointment'}
               </button>
             </form>
           </section>
@@ -138,12 +243,14 @@ function App() {
           <>
             <section className="welcome-row">
               <div>
-                <h2>Good morning, Shravan</h2>
+                <h2>Good morning, {user.full_name}</h2>
                 <p>Here’s what’s happening at your clinic today.</p>
               </div>
-              <button className="primary-button" onClick={() => setBookingOpen(true)}>
-                + New appointment
-              </button>
+              {canBookAppointments && (
+                <button className="primary-button" onClick={() => setBookingOpen(true)}>
+                  + New appointment
+                </button>
+              )}
             </section>
 
             <section className="stat-grid">
@@ -179,21 +286,27 @@ function App() {
               </div>
 
               <div className="appointment-list">
-                {appointments.slice(0, 4).map((appointment) => (
-                  <div className="appointment-row" key={appointment.id}>
-                    <div className="time-badge">{appointment.time}</div>
-                    <div className="patient-info">
-                      <strong>{appointment.patient}</strong>
-                      <span>{appointment.doctor}</span>
-                      <span>
-                        Token #{appointment.token} · Estimated wait: {appointment.wait} min
+                {loading ? (
+                  <p>Loading appointments…</p>
+                ) : appointments.length === 0 ? (
+                  <p>No appointments have been booked yet.</p>
+                ) : (
+                  appointments.slice(0, 4).map((appointment) => (
+                    <div className="appointment-row" key={appointment.token}>
+                      <div className="time-badge">{appointment.time || '—'}</div>
+                      <div className="patient-info">
+                        <strong>{appointment.patient}</strong>
+                        <span>{appointment.doctor}</span>
+                        <span>
+                          Token #{appointment.token} · Estimated wait: {appointment.wait ?? 0} min
+                        </span>
+                      </div>
+                      <span className={`status-pill ${appointment.status.toLowerCase().replaceAll(' ', '-')}`}>
+                        {appointment.status}
                       </span>
                     </div>
-                    <span className={`status-pill ${appointment.status.toLowerCase()}`}>
-                      {appointment.status}
-                    </span>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </section>
 
@@ -210,12 +323,12 @@ function App() {
                   <p>No patients are waiting right now.</p>
                 ) : (
                   waitingAppointments.map((appointment) => (
-                    <div className="appointment-row" key={`queue-${appointment.id}`}>
+                    <div className="appointment-row" key={`queue-${appointment.token}`}>
                       <div className="time-badge">Token #{appointment.token}</div>
                       <div className="patient-info">
                         <strong>{appointment.patient}</strong>
                         <span>
-                          {appointment.doctor} · Estimated wait: {appointment.wait} min
+                          {appointment.doctor} · Estimated wait: {appointment.wait ?? 0} min
                         </span>
                       </div>
                       <span className="status-pill waiting">Waiting</span>
@@ -232,27 +345,35 @@ function App() {
                 <h2>Appointment list</h2>
                 <p>Appointments currently shown in this demo.</p>
               </div>
-              <button className="primary-button" onClick={() => setBookingOpen(true)}>
-                + New appointment
-              </button>
+              {canBookAppointments && (
+                <button className="primary-button" onClick={() => setBookingOpen(true)}>
+                  + New appointment
+                </button>
+              )}
             </div>
 
             <div className="appointment-list">
-              {appointments.map((appointment) => (
-                <div className="appointment-row" key={appointment.id}>
-                  <div className="time-badge">{appointment.time}</div>
-                  <div className="patient-info">
-                    <strong>{appointment.patient}</strong>
-                    <span>{appointment.doctor}</span>
-                    <span>
-                      Token #{appointment.token} · Estimated wait: {appointment.wait} min
+              {loading ? (
+                <p>Loading appointments…</p>
+              ) : appointments.length === 0 ? (
+                <p>No appointments have been booked yet.</p>
+              ) : (
+                appointments.map((appointment) => (
+                  <div className="appointment-row" key={appointment.token}>
+                    <div className="time-badge">{appointment.time || '—'}</div>
+                    <div className="patient-info">
+                      <strong>{appointment.patient}</strong>
+                      <span>{appointment.doctor}</span>
+                      <span>
+                        Token #{appointment.token} · Estimated wait: {appointment.wait ?? 0} min
+                      </span>
+                    </div>
+                    <span className={`status-pill ${appointment.status.toLowerCase().replaceAll(' ', '-')}`}>
+                      {appointment.status}
                     </span>
                   </div>
-                  <span className={`status-pill ${appointment.status.toLowerCase()}`}>
-                    {appointment.status}
-                  </span>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </section>
         ) : (
@@ -264,7 +385,7 @@ function App() {
         )}
 
         <p className="demo-note">
-          Student project demo · Sample data only · Not connected to the database yet
+          Appointments are loaded from the MediFlow database.
         </p>
       </main>
     </div>
