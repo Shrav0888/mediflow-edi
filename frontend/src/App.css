@@ -506,3 +506,22 @@ button {
     grid-column: auto;
   }
 }
+
+.api-error {
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border: 1px solid #f2c7c7;
+  border-radius: 8px;
+  color: #9f2525;
+  background: #fff0f0;
+}
+
+.status-pill.in-consultation {
+  color: #2857a4;
+  background: #e8f0ff;
+}
+
+.status-pill.completed {
+  color: #168255;
+  background: #e5f6ed;
+}
