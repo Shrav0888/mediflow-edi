@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import './App.css'
 import LoginPage from './pages/LoginPage'
-import { apiRequest } from './api'  
+import { apiRequest } from './api'
 import PatientHome from './pages/PatientHome'
 
 function App() {
@@ -99,6 +99,28 @@ function App() {
     }
   }
 
+  async function changeAppointmentStatus(token, status) {
+    setError('')
+
+    try {
+      const updatedAppointment = await apiRequest(
+        `/appointments/${token}/status`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ status }),
+        },
+      )
+
+      setAppointments((current) =>
+        current.map((appointment) =>
+          appointment.token === token ? updatedAppointment : appointment,
+        ),
+      )
+    } catch (requestError) {
+      setError(requestError.message || 'Could not update the appointment status.')
+    }
+  }
+
   async function handleSignOut() {
     try {
       await apiRequest('/auth/logout', { method: 'POST' })
@@ -131,8 +153,8 @@ function App() {
   }
 
   if (user.role === 'patient') {
-  return <PatientHome user={user} onSignOut={handleSignOut} />
-}
+    return <PatientHome user={user} onSignOut={handleSignOut} />
+  }
 
   return (
     <div className="app-shell">
@@ -301,9 +323,18 @@ function App() {
                           Token #{appointment.token} · Estimated wait: {appointment.wait ?? 0} min
                         </span>
                       </div>
-                      <span className={`status-pill ${appointment.status.toLowerCase().replaceAll(' ', '-')}`}>
-                        {appointment.status}
-                      </span>
+                      <select
+                        className={`status-pill ${appointment.status.toLowerCase().replaceAll(' ', '-')}`}
+                        value={appointment.status}
+                        onChange={(event) =>
+                          changeAppointmentStatus(appointment.token, event.target.value)
+                        }
+                        aria-label={`Status for ${appointment.patient}`}
+                      >
+                        <option value="Waiting">Waiting</option>
+                        <option value="In Consultation">In Consultation</option>
+                        <option value="Completed">Completed</option>
+                      </select>
                     </div>
                   ))
                 )}
@@ -368,9 +399,18 @@ function App() {
                         Token #{appointment.token} · Estimated wait: {appointment.wait ?? 0} min
                       </span>
                     </div>
-                    <span className={`status-pill ${appointment.status.toLowerCase().replaceAll(' ', '-')}`}>
-                      {appointment.status}
-                    </span>
+                    <select
+                      className={`status-pill ${appointment.status.toLowerCase().replaceAll(' ', '-')}`}
+                      value={appointment.status}
+                      onChange={(event) =>
+                        changeAppointmentStatus(appointment.token, event.target.value)
+                      }
+                      aria-label={`Status for ${appointment.patient}`}
+                    >
+                      <option value="Waiting">Waiting</option>
+                      <option value="In Consultation">In Consultation</option>
+                      <option value="Completed">Completed</option>
+                    </select>
                   </div>
                 ))
               )}
