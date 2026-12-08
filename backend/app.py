@@ -4,15 +4,21 @@ import os
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
+from uuid import uuid4
 
 import mysql.connector
 from dotenv import load_dotenv
-from flask import Flask, jsonify, request, session
+from flask import Flask, jsonify, request, send_file, session
 from flask_cors import CORS
 from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import secure_filename
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
+
+RECORD_UPLOAD_DIR = BASE_DIR / "backend" / "uploads" / "records"
+ALLOWED_RECORD_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
+MAX_RECORD_FILE_SIZE = 5 * 1024 * 1024
 
 app = Flask(__name__)
 app.config.update(
@@ -20,6 +26,7 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=False,
+    MAX_CONTENT_LENGTH=MAX_RECORD_FILE_SIZE,
 )
 
 CORS(
@@ -334,6 +341,7 @@ def current_user():
         }
     )
 
+
 def _patient_appointment_views(cursor, patient_id):
     cursor.execute(
         """
@@ -467,7 +475,8 @@ def create_patient_appointment():
             cursor.close()
         if connection and connection.is_connected():
             connection.close()
-            
+
+
 @app.get("/api/health")
 def health():
     return jsonify(status="ok", message="MediFlow backend is running")
@@ -491,6 +500,261 @@ def database_health():
         if connection and connection.is_connected():
             connection.close()
 
+@app.get("/api/patients")
+@role_required("doctor", "receptionist")
+def list_patients():
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            "SELECT id, full_name FROM patients ORDER BY full_name"
+        )
+        return jsonify(cursor.fetchall())
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+@app.get("/api/records")
+@role_required("patient", "doctor", "receptionist")
+def list_records():
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        query = """
+            SELECT
+                d.id,
+                d.patient_id,
+                p.full_name AS patient_name,
+                d.title,
+                d.document_type,
+                d.document_date,
+                d.file_name,
+                d.uploaded_at
+            FROM medical_documents AS d
+            JOIN patients AS p ON p.id = d.patient_id
+        """
+        parameters = ()
+
+        if session.get("role") == "patient":
+            patient_id = session.get("patient_id")
+            if not patient_id:
+                return _error("This patient account is not linked to a patient record.", 403)
+
+            query += " WHERE d.patient_id = %s"
+            parameters = (patient_id,)
+
+        query += " ORDER BY d.uploaded_at DESC"
+        cursor.execute(query, parameters)
+
+        records = []
+        for row in cursor.fetchall():
+            records.append(
+                {
+                    "id": row["id"],
+                    "patient_id": row["patient_id"],
+                    "patient_name": row["patient_name"],
+                    "title": row["title"],
+                    "type": row["document_type"],
+                    "date": (
+                        row["document_date"].isoformat()
+                        if row["document_date"]
+                        else None
+                    ),
+                    "file_name": row["file_name"],
+                    "download_url": f"/api/records/{row['id']}/file",
+                    "uploaded_at": (
+                        row["uploaded_at"].isoformat()
+                        if row["uploaded_at"]
+                        else None
+                    ),
+                }
+            )
+
+        return jsonify(records)
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+@app.post("/api/records")
+@role_required("patient", "doctor", "receptionist")
+def upload_record():
+    title = request.form.get("title", "").strip()
+    document_type = request.form.get("document_type", "").strip()
+    document_date_text = request.form.get("document_date", "").strip()
+    uploaded_file = request.files.get("file")
+
+    allowed_types = {
+        "Prescription",
+        "Test Result",
+        "Lab Report",
+        "Consultation Note",
+    }
+
+    if not title or not document_date_text or not uploaded_file:
+        return _error("Title, document date, and file are required.", 400)
+
+    if document_type not in allowed_types:
+        return _error("Choose a valid document type.", 400)
+
+    try:
+        document_date = datetime.strptime(
+            document_date_text, "%Y-%m-%d"
+        ).date()
+    except ValueError:
+        return _error("Use date format YYYY-MM-DD.", 400)
+
+    patient_id = session.get("patient_id")
+    if session.get("role") != "patient":
+        try:
+            patient_id = int(request.form.get("patient_id", ""))
+        except ValueError:
+            return _error("Choose a patient.", 400)
+
+    if not patient_id:
+        return _error("This account is not linked to a patient.", 400)
+
+    original_name = secure_filename(uploaded_file.filename or "")
+    if not original_name:
+        return _error("Choose a valid file.", 400)
+
+    extension = Path(original_name).suffix.lower()
+    if extension not in ALLOWED_RECORD_EXTENSIONS:
+        return _error("Only PDF, PNG, JPG, and JPEG files are allowed.", 400)
+
+    stored_name = f"{uuid4().hex}{extension}"
+    stored_path = RECORD_UPLOAD_DIR / stored_name
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute("SELECT id FROM patients WHERE id = %s", (patient_id,))
+        if cursor.fetchone() is None:
+            return _error("That patient could not be found.", 404)
+
+        RECORD_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        uploaded_file.save(stored_path)
+
+        cursor.execute(
+            """
+            INSERT INTO medical_documents
+                (patient_id, title, document_type, document_date, file_name, file_path)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (
+                patient_id,
+                title,
+                document_type,
+                document_date,
+                original_name,
+                stored_name,
+            ),
+        )
+        record_id = cursor.lastrowid
+        connection.commit()
+
+        return jsonify(
+            {
+                "id": record_id,
+                "patient_id": patient_id,
+                "title": title,
+                "type": document_type,
+                "date": document_date.isoformat(),
+                "file_name": original_name,
+                "download_url": f"/api/records/{record_id}/file",
+            }
+        ), 201
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        if stored_path.exists():
+            stored_path.unlink()
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.get("/api/records/<int:record_id>/file")
+@role_required("patient", "doctor", "receptionist")
+def download_record(record_id):
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT patient_id, file_name, file_path
+            FROM medical_documents
+            WHERE id = %s
+            """,
+            (record_id,),
+        )
+        record = cursor.fetchone()
+
+        if record is None:
+            return _error("Record not found.", 404)
+
+        if (
+            session.get("role") == "patient"
+            and record["patient_id"] != session.get("patient_id")
+        ):
+            return _error("Record not found.", 404)
+
+        stored_name = record["file_path"]
+        if Path(stored_name).name != stored_name:
+            return _error("Record file not found.", 404)
+
+        file_path = RECORD_UPLOAD_DIR / stored_name
+        if not file_path.is_file():
+            return _error("Record file not found.", 404)
+
+        return send_file(
+            file_path,
+            as_attachment=True,
+            download_name=record["file_name"],
+        )
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.errorhandler(413)
+def file_too_large(_):
+    return _error("File is too large. The limit is 5 MB.", 413)
 
 @app.post("/api/appointments")
 @role_required("receptionist")

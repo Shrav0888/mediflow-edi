@@ -1,125 +1,187 @@
-import React, { useState } from "react";
+import { useEffect, useState } from 'react'
+import { apiRequest } from '../api'
 
-const SAMPLE_RECORDS = [
-  {
-    id: 1,
-    title: "Complete Blood Count (Sample)",
-    type: "Test Result",
-    date: "2026-10-12",
-    fileName: "sample-cbc-report.pdf",
-  },
-  {
-    id: 2,
-    title: "General Checkup Prescription (Sample)",
-    type: "Prescription",
-    date: "2026-11-02",
-    fileName: "sample-prescription.pdf",
-  },
-];
+export default function RecordsPage({ user }) {
+  const [records, setRecords] = useState([])
+  const [patients, setPatients] = useState([])
+  const [search, setSearch] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
 
-export default function RecordsPage() {
-  const [records, setRecords] = useState(SAMPLE_RECORDS);
-  const [title, setTitle] = useState("");
-  const [docType, setDocType] = useState("Prescription");
-  const [docDate, setDocDate] = useState("");
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [searchQuery, setSearchQuery] = useState("");
+  useEffect(() => {
+    let active = true
 
-  const handleAddRecord = (e) => {
-    e.preventDefault();
-    if (!title.trim() || !docDate) return;
+    async function loadPage() {
+      try {
+        const loadedRecords = await apiRequest('/records')
+        let loadedPatients = []
 
-    const newRecord = {
-      id: Date.now(),
-      title: title.trim(),
-      type: docType,
-      date: docDate,
-      fileName: selectedFile ? selectedFile.name : "sample-document.pdf",
-    };
+        if (user.role !== 'patient') {
+          loadedPatients = await apiRequest('/patients')
+        }
 
-    setRecords((prev) => [newRecord, ...prev]);
-    setTitle("");
-    setDocDate("");
-    setSelectedFile(null);
-    e.target.reset();
-  };
+        if (active) {
+          setRecords(loadedRecords)
+          setPatients(loadedPatients)
+          setError('')
+        }
+      } catch (requestError) {
+        if (active) setError(requestError.message)
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
 
-  const filteredRecords = records.filter((rec) => {
-    const q = searchQuery.toLowerCase();
-    return (
-      rec.title.toLowerCase().includes(q) ||
-      rec.type.toLowerCase().includes(q) ||
-      rec.fileName.toLowerCase().includes(q)
-    );
-  });
+    loadPage()
+
+    return () => {
+      active = false
+    }
+  }, [user.role])
+
+  async function uploadRecord(event) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const formData = new FormData(form)
+
+    setSaving(true)
+    setError('')
+    setNotice('')
+
+    try {
+      await apiRequest('/records', {
+        method: 'POST',
+        body: formData,
+      })
+
+      const updatedRecords = await apiRequest('/records')
+      setRecords(updatedRecords)
+      setNotice('Document uploaded.')
+      form.reset()
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const filteredRecords = records.filter((record) => {
+    const text = [
+      record.title,
+      record.type,
+      record.file_name,
+      record.patient_name,
+    ].join(' ').toLowerCase()
+
+    return text.includes(search.toLowerCase())
+  })
 
   return (
-    <div style={{ padding: "1.5rem", maxWidth: "800px" }}>
-      <h2>Medical Records</h2>
+    <>
+      <section className="booking-panel">
+        <div className="section-heading">
+          <div>
+            <h2>Add medical document</h2>
+            <p>Use fictional demo records only.</p>
+          </div>
+        </div>
 
-      <form onSubmit={handleAddRecord} style={{ display: "grid", gap: "0.75rem", marginBottom: "1.5rem" }}>
-        <label>
-          Document Title
+        <form className="booking-form" onSubmit={uploadRecord}>
+          {user.role !== 'patient' && (
+            <label>
+              Patient
+              <select name="patient_id" required defaultValue="">
+                <option value="" disabled>Select a patient</option>
+                {patients.map((patient) => (
+                  <option key={patient.id} value={patient.id}>
+                    {patient.full_name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <label>
+            Document title
+            <input name="title" required maxLength={150} placeholder="Demo lab report" />
+          </label>
+
+          <label>
+            Document type
+            <select name="document_type" required defaultValue="Prescription">
+              <option>Prescription</option>
+              <option>Test Result</option>
+              <option>Lab Report</option>
+              <option>Consultation Note</option>
+            </select>
+          </label>
+
+          <label>
+            Document date
+            <input name="document_date" type="date" required />
+          </label>
+
+          <label>
+            Choose file (PDF, PNG, JPG; max 5 MB)
+            <input
+              name="file"
+              type="file"
+              accept=".pdf,.png,.jpg,.jpeg"
+              required
+            />
+          </label>
+
+          <button className="primary-button form-submit" type="submit" disabled={saving}>
+            {saving ? 'Uploading…' : 'Upload document'}
+          </button>
+        </form>
+      </section>
+
+      {error && <p className="api-error" role="alert">{error}</p>}
+      {notice && <div className="notice">{notice}</div>}
+
+      <section className="content-card">
+        <div className="section-heading">
+          <div>
+            <h2>Medical records</h2>
+            <p>Documents saved for patients.</p>
+          </div>
           <input
-            type="text"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="e.g., Sample X-Ray Summary"
-            required
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search records"
+            aria-label="Search medical records"
           />
-        </label>
+        </div>
 
-        <label>
-          Document Type
-          <select value={docType} onChange={(e) => setDocType(e.target.value)}>
-            <option value="Prescription">Prescription</option>
-            <option value="Test Result">Test Result</option>
-            <option value="Lab Report">Lab Report</option>
-            <option value="Consultation Note">Consultation Note</option>
-          </select>
-        </label>
-
-        <label>
-          Document Date
-          <input
-            type="date"
-            value={docDate}
-            onChange={(e) => setDocDate(e.target.value)}
-            required
-          />
-        </label>
-
-        <label>
-          Select File (Sample only)
-          <input
-            type="file"
-            onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
-          />
-        </label>
-
-        <button type="submit">Add Sample Document</button>
-      </form>
-
-      <div style={{ marginBottom: "1rem" }}>
-        <label>
-          Search Records{" "}
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by title, type, or file..."
-          />
-        </label>
-      </div>
-
-      <ul>
-        {filteredRecords.map((rec) => (
-          <li key={rec.id} style={{ marginBottom: "0.5rem" }}>
-            <strong>{rec.title}</strong> — {rec.type} ({rec.date}) · <em>{rec.fileName}</em>
-          </li>
-        ))}
-        {filteredRecords.length === 0 && <li>No matching sample records found.</li>}
-      </ul>
-    </div>
-  );
+        <div className="appointment-list">
+          {loading ? (
+            <p>Loading records…</p>
+          ) : filteredRecords.length === 0 ? (
+            <p>No matching records found.</p>
+          ) : (
+            filteredRecords.map((record) => (
+              <div className="appointment-row" key={record.id}>
+                <div className="patient-info">
+                  <strong>{record.title}</strong>
+                  <span>
+                    {record.type} · {record.date || 'No document date'}
+                  </span>
+                  {user.role !== 'patient' && (
+                    <span>Patient: {record.patient_name}</span>
+                  )}
+                  <span>{record.file_name}</span>
+                </div>
+                <a href={`http://localhost:5000${record.download_url}`}>
+                  Download
+                </a>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
+    </>
+  )
 }

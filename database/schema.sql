@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS medical_documents (
     patient_id INT NOT NULL,
     appointment_id INT,
     document_type VARCHAR(50),
+    title VARCHAR(150) NOT NULL DEFAULT 'Untitled',
+    document_date DATE NULL,
     file_name VARCHAR(255) NOT NULL,
     file_path VARCHAR(500) NOT NULL,
     extracted_text TEXT,
