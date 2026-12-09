@@ -523,6 +523,131 @@ def list_patients():
         if connection and connection.is_connected():
             connection.close()
 
+def _follow_up_view(row):
+    follow_up_date = row["follow_up_date"]
+    reminder_sent = bool(row["reminder_sent"])
+
+    return {
+        "id": row["id"],
+        "patient_id": row["patient_id"],
+        "patient_name": row["patient_name"],
+        "follow_up_date": (
+            follow_up_date.isoformat() if follow_up_date else None
+        ),
+        "notes": row["notes"],
+        "reminder_sent": reminder_sent,
+        "reminder_status": "Sent" if reminder_sent else "Pending",
+    }
+
+
+@app.get("/api/follow-ups")
+@role_required("doctor", "receptionist")
+def list_follow_ups():
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT
+                f.id,
+                f.patient_id,
+                p.full_name AS patient_name,
+                f.follow_up_date,
+                f.notes,
+                f.reminder_sent
+            FROM follow_ups AS f
+            JOIN patients AS p ON p.id = f.patient_id
+            ORDER BY f.follow_up_date, f.id DESC
+            """
+        )
+
+        return jsonify([_follow_up_view(row) for row in cursor.fetchall()])
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.post("/api/follow-ups")
+@role_required("doctor", "receptionist")
+def create_follow_up():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _error("Send patient_id, follow_up_date, and notes as JSON.", 400)
+
+    try:
+        patient_id = int(body.get("patient_id"))
+    except (TypeError, ValueError):
+        return _error("Choose a patient.", 400)
+
+    follow_up_date = str(body.get("follow_up_date") or "").strip()
+    notes = str(body.get("notes") or "").strip() or None
+
+    try:
+        datetime.strptime(follow_up_date, "%Y-%m-%d")
+    except ValueError:
+        return _error("Use date format YYYY-MM-DD.", 400)
+
+    if notes and len(notes) > 255:
+        return _error("The note must be 255 characters or fewer.", 400)
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute("SELECT id FROM patients WHERE id = %s", (patient_id,))
+        if cursor.fetchone() is None:
+            return _error("Patient not found.", 404)
+
+        cursor.execute(
+            """
+            INSERT INTO follow_ups (patient_id, follow_up_date, notes)
+            VALUES (%s, %s, %s)
+            """,
+            (patient_id, follow_up_date, notes),
+        )
+        follow_up_id = cursor.lastrowid
+        connection.commit()
+
+        cursor.execute(
+            """
+            SELECT
+                f.id,
+                f.patient_id,
+                p.full_name AS patient_name,
+                f.follow_up_date,
+                f.notes,
+                f.reminder_sent
+            FROM follow_ups AS f
+            JOIN patients AS p ON p.id = f.patient_id
+            WHERE f.id = %s
+            """,
+            (follow_up_id,),
+        )
+        return jsonify(_follow_up_view(cursor.fetchone())), 201
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+            
 @app.get("/api/records")
 @role_required("patient", "doctor", "receptionist")
 def list_records():

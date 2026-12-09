@@ -1,105 +1,159 @@
-import React, { useState } from "react";
-
-const SAMPLE_FOLLOWUPS = [
-  {
-    id: 1,
-    patientName: "Aarav Sharma (Sample)",
-    followUpDate: "2026-12-05",
-    note: "Review blood test results and adjust dosage",
-    reminderStatus: "Scheduled",
-  },
-  {
-    id: 2,
-    patientName: "Meera Nair (Sample)",
-    followUpDate: "2026-12-10",
-    note: "Post-checkup consultation",
-    reminderStatus: "Pending",
-  },
-];
+import { useEffect, useState } from 'react'
+import { apiRequest } from '../api'
 
 export default function FollowUpsPage() {
-  const [followUps, setFollowUps] = useState(SAMPLE_FOLLOWUPS);
-  const [patientName, setPatientName] = useState("");
-  const [followUpDate, setFollowUpDate] = useState("");
-  const [note, setNote] = useState("");
-  const [reminderStatus, setReminderStatus] = useState("Pending");
+  const [patients, setPatients] = useState([])
+  const [followUps, setFollowUps] = useState([])
+  const [patientId, setPatientId] = useState('')
+  const [followUpDate, setFollowUpDate] = useState('')
+  const [notes, setNotes] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
 
-  const handleAddFollowUp = (e) => {
-    e.preventDefault();
-    if (!patientName.trim() || !followUpDate) return;
+  useEffect(() => {
+    let active = true
 
-    const newFollowUp = {
-      id: Date.now(),
-      patientName: patientName.trim(),
-      followUpDate,
-      note: note.trim() || "Routine follow-up",
-      reminderStatus,
-    };
+    Promise.all([
+      apiRequest('/patients'),
+      apiRequest('/follow-ups'),
+    ])
+      .then(([patientRows, followUpRows]) => {
+        if (!active) return
+        setPatients(patientRows)
+        setFollowUps(followUpRows)
+      })
+      .catch((requestError) => {
+        if (active) {
+          setError(requestError.message || 'Could not load follow-ups.')
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
 
-    setFollowUps((prev) => [newFollowUp, ...prev]);
-    setPatientName("");
-    setFollowUpDate("");
-    setNote("");
-    setReminderStatus("Pending");
-  };
+    return () => {
+      active = false
+    }
+  }, [])
+
+  async function handleAddFollowUp(event) {
+    event.preventDefault()
+    setSaving(true)
+    setError('')
+    setNotice('')
+
+    try {
+      const created = await apiRequest('/follow-ups', {
+        method: 'POST',
+        body: JSON.stringify({
+          patient_id: Number(patientId),
+          follow_up_date: followUpDate,
+          notes: notes.trim(),
+        }),
+      })
+
+      setFollowUps((current) =>
+        [...current, created].sort((a, b) =>
+          a.follow_up_date.localeCompare(b.follow_up_date),
+        ),
+      )
+      setNotice(`Follow-up saved for ${created.patient_name}.`)
+      setPatientId('')
+      setFollowUpDate('')
+      setNotes('')
+    } catch (requestError) {
+      setError(requestError.message || 'Could not save the follow-up.')
+    } finally {
+      setSaving(false)
+    }
+  }
 
   return (
-    <div style={{ padding: "1.5rem", maxWidth: "800px" }}>
-      <h2>Follow-Ups</h2>
+    <section className="content-card">
+      <div className="section-heading">
+        <div>
+          <h2>Follow-ups</h2>
+          <p>Create and review patient follow-ups.</p>
+        </div>
+      </div>
 
-      <form onSubmit={handleAddFollowUp} style={{ display: "grid", gap: "0.75rem", marginBottom: "1.5rem" }}>
+      {error && <p className="api-error" role="alert">{error}</p>}
+      {notice && <div className="notice">{notice}</div>}
+
+      <form className="booking-form" onSubmit={handleAddFollowUp}>
         <label>
-          Patient Name (Sample only)
-          <input
-            type="text"
-            value={patientName}
-            onChange={(e) => setPatientName(e.target.value)}
-            placeholder="e.g., Rohan Kulkarni (Sample)"
+          Patient
+          <select
+            value={patientId}
+            onChange={(event) => setPatientId(event.target.value)}
             required
-          />
-        </label>
-
-        <label>
-          Follow-Up Date
-          <input
-            type="date"
-            value={followUpDate}
-            onChange={(e) => setFollowUpDate(e.target.value)}
-            required
-          />
-        </label>
-
-        <label>
-          Short Note
-          <input
-            type="text"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="e.g., Check recovery progress"
-          />
-        </label>
-
-        <label>
-          Reminder Status
-          <select value={reminderStatus} onChange={(e) => setReminderStatus(e.target.value)}>
-            <option value="Pending">Pending</option>
-            <option value="Scheduled">Scheduled</option>
-            <option value="Sent">Sent</option>
+          >
+            <option value="">Select a patient</option>
+            {patients.map((patient) => (
+              <option key={patient.id} value={patient.id}>
+                {patient.full_name}
+              </option>
+            ))}
           </select>
         </label>
 
-        <button type="submit">Create Follow-Up</button>
+        <label>
+          Follow-up date
+          <input
+            type="date"
+            value={followUpDate}
+            onChange={(event) => setFollowUpDate(event.target.value)}
+            required
+          />
+        </label>
+
+        <label>
+          Note
+          <input
+            type="text"
+            value={notes}
+            onChange={(event) => setNotes(event.target.value)}
+            placeholder="Optional note"
+            maxLength={255}
+          />
+        </label>
+
+        <button
+          className="primary-button form-submit"
+          type="submit"
+          disabled={saving || patients.length === 0}
+        >
+          {saving ? 'Saving…' : 'Create follow-up'}
+        </button>
       </form>
 
-      <h3>Upcoming Follow-Ups</h3>
-      <ul>
-        {followUps.map((item) => (
-          <li key={item.id} style={{ marginBottom: "0.5rem" }}>
-            <strong>{item.patientName}</strong> — {item.followUpDate} | Note: {item.note} |{" "}
-            <em>Status: {item.reminderStatus}</em>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
+      <p className="demo-note">
+        Reminder status is saved as Pending. Automatic messages are not set up yet.
+      </p>
+
+      <h3>Upcoming follow-ups</h3>
+      <div className="appointment-list">
+        {loading ? (
+          <p>Loading follow-ups…</p>
+        ) : followUps.length === 0 ? (
+          <p>No follow-ups have been created yet.</p>
+        ) : (
+          followUps.map((item) => (
+            <div className="appointment-row" key={item.id}>
+              <div className="time-badge">{item.follow_up_date}</div>
+              <div className="patient-info">
+                <strong>{item.patient_name}</strong>
+                <span>{item.notes || 'No note added'}</span>
+              </div>
+              <span className="status-pill waiting">
+                {item.reminder_status}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+    </section>
+  )
 }
