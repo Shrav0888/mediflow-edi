@@ -4,6 +4,7 @@ import LoginPage from './pages/LoginPage'
 import { apiRequest } from './api'
 import PatientHome from './pages/PatientHome'
 import RecordsPage from './pages/RecordsPage'
+import FollowUpsPage from './pages/FollowUpsPage'
 
 function App() {
   const [user, setUser] = useState(null)
@@ -419,7 +420,9 @@ function App() {
           </section>
         ) : activePage === 'Medical Records' ? (
   <RecordsPage user={user} />
-) : (
+   ) : activePage === 'Follow-ups' ? (
+   <FollowUpsPage />
+   ) : (
           <section className="content-card coming-soon">
             <span className="stat-icon blue">✦</span>
             <h2>{activePage}</h2>
