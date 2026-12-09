@@ -939,8 +939,16 @@ def create_appointment():
         body.get("appointment_time") or body.get("time") or ""
     ).strip()
 
-    if not patient_name:
-        return _error("patient_name is required.", 400)
+    raw_patient_id = body.get("patient_id")
+    patient_id = None
+    if raw_patient_id not in (None, ""):
+        try:
+            patient_id = int(raw_patient_id)
+        except (TypeError, ValueError):
+            return _error("Choose a valid patient.", 400)
+    elif not patient_name:
+        return _error("Choose a patient or enter a new patient name.", 400)
+    
     if not doctor:
         return _error("doctor is required.", 400)
     if not appointment_date:
@@ -960,11 +968,16 @@ def create_appointment():
         connection = get_db_connection()
         cursor = connection.cursor(dictionary=True)
 
-        cursor.execute(
-            "INSERT INTO patients (full_name, phone) VALUES (%s, %s)",
-            (patient_name, body.get("phone")),
-        )
-        patient_id = cursor.lastrowid
+        if patient_id is not None:
+            cursor.execute("SELECT id FROM patients WHERE id = %s", (patient_id,))
+            if cursor.fetchone() is None:
+                return _error("Patient not found.", 404)
+        else:
+            cursor.execute(
+                "INSERT INTO patients (full_name, phone) VALUES (%s, %s)",
+                (patient_name, body.get("phone")),
+            )
+            patient_id = cursor.lastrowid
 
         cursor.execute(
             """
