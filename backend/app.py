@@ -647,7 +647,47 @@ def create_follow_up():
             cursor.close()
         if connection and connection.is_connected():
             connection.close()
-            
+@app.get("/api/patient/follow-ups")
+@role_required("patient")
+def list_patient_follow_ups():
+    patient_id = session.get("patient_id")
+    if not patient_id:
+        return _error("This patient account is not linked to a patient record.", 403)
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT
+                f.id,
+                f.patient_id,
+                p.full_name AS patient_name,
+                f.follow_up_date,
+                f.notes,
+                f.reminder_sent
+            FROM follow_ups AS f
+            JOIN patients AS p ON p.id = f.patient_id
+            WHERE f.patient_id = %s
+            ORDER BY f.follow_up_date, f.id DESC
+            """,
+            (patient_id,),
+        )
+
+        return jsonify([_follow_up_view(row) for row in cursor.fetchall()])
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+                        
 @app.get("/api/records")
 @role_required("patient", "doctor", "receptionist")
 def list_records():
