@@ -17,6 +17,7 @@ function App() {
   const [error, setError] = useState('')
   const [bookingOpen, setBookingOpen] = useState(false)
   const [notice, setNotice] = useState('')
+  const [patients, setPatients] = useState([])
 
   const canBookAppointments = user?.role === 'receptionist'
 
@@ -70,6 +71,21 @@ function App() {
     }
   }, [user])
 
+    useEffect(() => {
+    if (user?.role !== 'receptionist') return undefined
+
+    let active = true
+    apiRequest('/patients')
+      .then((rows) => {
+        if (active) setPatients(rows)
+      })
+      .catch(() => {})
+
+    return () => {
+      active = false
+    }
+  }, [user])
+
   async function addAppointment(event) {
     event.preventDefault()
 
@@ -83,7 +99,8 @@ function App() {
       const newAppointment = await apiRequest('/appointments', {
         method: 'POST',
         body: JSON.stringify({
-          patient_name: formData.get('patient').trim(),
+          patient_id: formData.get('patient_id') || null,
+          patient_name: (formData.get('patient') || '').trim(),
           doctor: formData.get('doctor'),
           date: formData.get('date'),
           time: formData.get('time'),
@@ -91,6 +108,7 @@ function App() {
       })
 
       setAppointments((current) => [...current, newAppointment])
+      apiRequest('/patients').then(setPatients).catch(() => {})
       setNotice(`Appointment booked for ${newAppointment.patient}.`)
       setBookingOpen(false)
       setActivePage('Appointments')
@@ -238,9 +256,20 @@ function App() {
             </div>
 
             <form className="booking-form" onSubmit={addAppointment}>
+                           <label>
+                Existing patient
+                <select name="patient_id" defaultValue="">
+                  <option value="">New patient (enter name below)</option>
+                  {patients.map((patient) => (
+                    <option key={patient.id} value={patient.id}>
+                      {patient.full_name}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <label>
-                Patient name
-                <input name="patient" placeholder="e.g. Anaya Deshmukh" required />
+                New patient name (only if not in the list)
+                <input name="patient" placeholder="e.g. Anaya Deshmukh" />
               </label>
               <label>
                 Doctor
