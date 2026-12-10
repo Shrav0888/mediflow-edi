@@ -18,7 +18,7 @@ function App() {
   const [bookingOpen, setBookingOpen] = useState(false)
   const [notice, setNotice] = useState('')
   const [patients, setPatients] = useState([])
-
+  const [followUpCount, setFollowUpCount] = useState(0)
   const canBookAppointments = user?.role === 'receptionist'
 
   useEffect(() => {
@@ -85,6 +85,24 @@ function App() {
       active = false
     }
   }, [user])
+  
+    useEffect(() => {
+    if (!user || user.role === 'patient') return undefined
+
+    let active = true
+    apiRequest('/follow-ups')
+      .then((rows) => {
+        if (!active) return
+        const now = new Date()
+        const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+        setFollowUpCount(rows.filter((row) => row.follow_up_date >= today).length)
+      })
+      .catch(() => {})
+
+    return () => {
+      active = false
+    }
+  }, [user, activePage])
 
   async function addAppointment(event) {
     event.preventDefault()
@@ -323,7 +341,7 @@ function App() {
               <article className="stat-card">
                 <span className="stat-icon orange">◷</span>
                 <p>Upcoming follow-ups</p>
-                <strong>5</strong>
+                <strong>{followUpCount}</strong>
                 <small>Reminders to review</small>
               </article>
             </section>
