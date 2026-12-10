@@ -183,6 +183,12 @@ def _appointment_views(cursor):
 
     return result
 
+def _visible_to_current_user(appointments):
+    """Doctors only see appointments booked under their own name."""
+    if session.get("role") == "doctor":
+        doctor_name = session.get("doctor_name")
+        return [a for a in appointments if a["doctor"] == doctor_name]
+    return appointments
 
 @app.post("/api/auth/register")
 def register_patient():
@@ -1044,6 +1050,7 @@ def list_appointments():
         connection = get_db_connection()
         cursor = connection.cursor(dictionary=True)
         appointments = _appointment_views(cursor)
+        appointments = _visible_to_current_user(appointments)
 
         if wanted_status:
             appointments = [
@@ -1071,6 +1078,7 @@ def get_appointment(token):
         connection = get_db_connection()
         cursor = connection.cursor(dictionary=True)
         appointments = _appointment_views(cursor)
+        appointments = _visible_to_current_user(appointments)
         appointment = next(
             (item for item in appointments if item["token"] == token),
             None,
@@ -1111,6 +1119,11 @@ def update_status(token):
         if row is None:
             return _error(f"No appointment with token {token}.", 404)
 
+        if session.get("role") == "doctor":
+            visible = _visible_to_current_user(_appointment_views(cursor))
+            if not any(item["token"] == token for item in visible):
+                return _error(f"No appointment with token {token}.", 404)
+            
         cursor.execute(
             "UPDATE appointments SET status = %s WHERE id = %s",
             (status, row["appointment_id"]),
@@ -1146,6 +1159,7 @@ def queue():
         connection = get_db_connection()
         cursor = connection.cursor(dictionary=True)
         appointments = _appointment_views(cursor)
+        appointments = _visible_to_current_user(appointments)
 
         return jsonify(
             consultation_minutes=CONSULTATION_MINUTES,
