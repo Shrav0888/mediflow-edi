@@ -70,6 +70,23 @@ export default function FollowUpsPage() {
     }
   }
 
+    async function changeStatus(id, status) {
+    setError('')
+
+    try {
+      const updated = await apiRequest(`/follow-ups/${id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      })
+
+      setFollowUps((current) =>
+        current.map((item) => (item.id === id ? updated : item)),
+      )
+    } catch (requestError) {
+      setError(requestError.message || 'Could not update the follow-up.')
+    }
+  }
+  
   return (
     <section className="content-card">
       <div className="section-heading">
@@ -147,9 +164,18 @@ export default function FollowUpsPage() {
                 <strong>{item.patient_name}</strong>
                 <span>{item.notes || 'No note added'}</span>
               </div>
-              <span className="status-pill waiting">
-                {item.reminder_status}
-              </span>
+                <button
+                type="button"
+                className={`status-pill ${item.status === 'Completed' ? 'completed' : 'waiting'}`}
+                onClick={() =>
+                  changeStatus(
+                    item.id,
+                    item.status === 'Completed' ? 'Pending' : 'Completed',
+                  )
+                }
+              >
+                {item.status === 'Completed' ? 'Completed ✓' : 'Mark completed'}
+              </button>
             </div>
           ))
         )}
