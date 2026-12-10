@@ -214,7 +214,9 @@ function App() {
             ['Patients', '♙'],
             ['Medical Records', '▤'],
             ['Follow-ups', '◷'],
-          ].map(([label, icon]) => (
+          ]
+            .filter(([label]) => !(label === 'Medical Records' && user.role === 'receptionist'))
+            .map(([label, icon]) => (
             <button
               className={`nav-item ${activePage === label ? 'active' : ''}`}
               key={label}

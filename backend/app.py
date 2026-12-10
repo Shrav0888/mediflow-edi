@@ -47,6 +47,7 @@ _STATUS_LOOKUP = {status.lower(): status for status in STATUSES}
 _APPOINTMENT_QUERY = """
     SELECT
         t.token_number AS token,
+        t.patient_id,
         p.full_name AS patient_name,
         a.doctor_name AS doctor,
         a.appointment_date,
@@ -159,6 +160,7 @@ def _appointment_views(cursor):
         result.append(
             {
                 "token": row["token"],
+                "patient_id": row["patient_id"],
                 "patient": row["patient_name"],
                 "patient_name": row["patient_name"],
                 "doctor": row["doctor"],
@@ -349,44 +351,20 @@ def current_user():
 
 
 def _patient_appointment_views(cursor, patient_id):
-    cursor.execute(
-        """
-        SELECT
-            t.token_number AS token,
-            p.full_name AS patient_name,
-            a.doctor_name AS doctor,
-            a.appointment_date,
-            a.appointment_time,
-            t.queue_status AS status,
-            t.estimated_wait_mins AS wait
-        FROM tokens AS t
-        JOIN appointments AS a ON a.id = t.appointment_id
-        JOIN patients AS p ON p.id = t.patient_id
-        WHERE t.patient_id = %s
-        ORDER BY t.token_number
-        """,
-        (patient_id,),
-    )
-
-    result = []
-    for row in cursor.fetchall():
-        appointment_date = row["appointment_date"]
-        appointment_time = row["appointment_time"]
-
-        result.append(
-            {
-                "token": row["token"],
-                "patient": row["patient_name"],
-                "doctor": row["doctor"],
-                "date": appointment_date.isoformat() if appointment_date else None,
-                "time": str(appointment_time)[:5] if appointment_time else None,
-                "status": row["status"],
-                "wait": row["wait"],
-            }
-        )
-
-    return result
-
+    return [
+        {
+            "token": item["token"],
+            "patient": item["patient_name"],
+            "doctor": item["doctor"],
+            "date": item["date"],
+            "time": item["time"],
+            "status": item["status"],
+            "wait": item["wait"],
+            "patients_ahead": item["patients_ahead"],
+        }
+        for item in _appointment_views(cursor)
+        if item["patient_id"] == patient_id
+    ]
 
 @app.get("/api/patient/appointments")
 @role_required("patient")
@@ -531,7 +509,6 @@ def list_patients():
 
 def _follow_up_view(row):
     follow_up_date = row["follow_up_date"]
-    reminder_sent = bool(row["reminder_sent"])
 
     return {
         "id": row["id"],
@@ -541,8 +518,9 @@ def _follow_up_view(row):
             follow_up_date.isoformat() if follow_up_date else None
         ),
         "notes": row["notes"],
-        "reminder_sent": reminder_sent,
-        "reminder_status": "Sent" if reminder_sent else "Pending",
+        "reminder_sent": bool(row["reminder_sent"]),
+        "status": row["status"],
+        "reminder_status": row["status"],
     }
 
 
@@ -563,7 +541,7 @@ def list_follow_ups():
                 p.full_name AS patient_name,
                 f.follow_up_date,
                 f.notes,
-                f.reminder_sent
+                f.reminder_sent, f.status
             FROM follow_ups AS f
             JOIN patients AS p ON p.id = f.patient_id
             ORDER BY f.follow_up_date, f.id DESC
@@ -634,7 +612,7 @@ def create_follow_up():
                 p.full_name AS patient_name,
                 f.follow_up_date,
                 f.notes,
-                f.reminder_sent
+                f.reminder_sent, f.status
             FROM follow_ups AS f
             JOIN patients AS p ON p.id = f.patient_id
             WHERE f.id = %s
@@ -674,7 +652,7 @@ def list_patient_follow_ups():
                 p.full_name AS patient_name,
                 f.follow_up_date,
                 f.notes,
-                f.reminder_sent
+                f.reminder_sent, f.status
             FROM follow_ups AS f
             JOIN patients AS p ON p.id = f.patient_id
             WHERE f.patient_id = %s
@@ -693,9 +671,62 @@ def list_patient_follow_ups():
             cursor.close()
         if connection and connection.is_connected():
             connection.close()
-                        
+@app.patch("/api/follow-ups/<int:follow_up_id>/status")
+@role_required("doctor", "receptionist")
+def update_follow_up_status(follow_up_id):
+    body = request.get_json(silent=True)
+    status = str(body.get("status") or "").strip() if isinstance(body, dict) else ""
+
+    if status not in ("Pending", "Completed"):
+        return _error("status must be Pending or Completed.", 400)
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute("SELECT id FROM follow_ups WHERE id = %s", (follow_up_id,))
+        if cursor.fetchone() is None:
+            return _error("Follow-up not found.", 404)
+
+        cursor.execute(
+            "UPDATE follow_ups SET status = %s WHERE id = %s",
+            (status, follow_up_id),
+        )
+        connection.commit()
+
+        cursor.execute(
+            """
+            SELECT
+                f.id,
+                f.patient_id,
+                p.full_name AS patient_name,
+                f.follow_up_date,
+                f.notes,
+                f.reminder_sent, f.status
+            FROM follow_ups AS f
+            JOIN patients AS p ON p.id = f.patient_id
+            WHERE f.id = %s
+            """,
+            (follow_up_id,),
+        )
+        return jsonify(_follow_up_view(cursor.fetchone()))
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()                        
+
 @app.get("/api/records")
-@role_required("patient", "doctor", "receptionist")
+@role_required("patient", "doctor")
 def list_records():
     connection = None
     cursor = None
@@ -766,7 +797,7 @@ def list_records():
             connection.close()
 
 @app.post("/api/records")
-@role_required("patient", "doctor", "receptionist")
+@role_required("patient", "doctor")
 def upload_record():
     title = request.form.get("title", "").strip()
     document_type = request.form.get("document_type", "").strip()
@@ -872,7 +903,7 @@ def upload_record():
 
 
 @app.get("/api/records/<int:record_id>/file")
-@role_required("patient", "doctor", "receptionist")
+@role_required("patient", "doctor")
 def download_record(record_id):
     connection = None
     cursor = None

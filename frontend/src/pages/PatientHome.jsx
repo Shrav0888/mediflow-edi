@@ -35,6 +35,21 @@ export default function PatientHome({ user, onSignOut }) {
     }
   }, [])
 
+    const activeAppointment = appointments.find(
+    (appointment) =>
+      appointment.status === 'Waiting' || appointment.status === 'In Consultation',
+  )
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      apiRequest('/patient/appointments')
+        .then(setAppointments)
+        .catch(() => {})
+    }, 15000)
+
+    return () => clearInterval(timer)
+  }, [])
+  
   async function bookAppointment(event) {
     event.preventDefault()
     const form = event.currentTarget
@@ -116,6 +131,43 @@ export default function PatientHome({ user, onSignOut }) {
 
         {tab === 'Appointments' && (
           <>
+                      {activeAppointment && (
+              <section className="content-card">
+                <div className="section-heading">
+                  <div>
+                    <h2>Your place in the queue</h2>
+                    <p>Updates automatically every 15 seconds.</p>
+                  </div>
+                </div>
+                <div className="stat-grid">
+                  <article className="stat-card">
+                    <p>Your token</p>
+                    <strong>#{activeAppointment.token}</strong>
+                    <small>{activeAppointment.doctor}</small>
+                  </article>
+                  <article className="stat-card">
+                    <p>Status</p>
+                    <strong>{activeAppointment.status}</strong>
+                    <small>Current status</small>
+                  </article>
+                  {activeAppointment.status === 'Waiting' && (
+                    <>
+                      <article className="stat-card">
+                        <p>Patients ahead</p>
+                        <strong>{activeAppointment.patients_ahead ?? 0}</strong>
+                        <small>Before your turn</small>
+                      </article>
+                      <article className="stat-card">
+                        <p>Estimated wait</p>
+                        <strong>{activeAppointment.wait ?? 0} min</strong>
+                        <small>This is an estimate</small>
+                      </article>
+                    </>
+                  )}
+                </div>
+              </section>
+            )}
+
             <section className="booking-panel">
               <div className="section-heading">
                 <div>
@@ -171,8 +223,8 @@ export default function PatientHome({ user, onSignOut }) {
                         <strong>{appointment.doctor}</strong>
                         <span>
                           Token #{appointment.token}
-                          {appointment.status === 'Waiting' &&
-                            ` · Estimated wait: ${appointment.wait ?? 0} min`}
+                            {appointment.status === 'Waiting' &&
+                            ` · ${appointment.patients_ahead ?? 0} ahead · Estimated wait: ${appointment.wait ?? 0} min`}
                         </span>
                       </div>
                       <span className={`status-pill ${appointment.status.toLowerCase().replaceAll(' ', '-')}`}>

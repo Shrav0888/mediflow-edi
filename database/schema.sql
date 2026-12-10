@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS follow_ups (
     follow_up_date DATE NOT NULL,
     notes VARCHAR(255),
     reminder_sent BOOLEAN DEFAULT FALSE,
+    status VARCHAR(20) NOT NULL DEFAULT 'Pending',
     FOREIGN KEY (patient_id) REFERENCES patients(id) ON DELETE CASCADE,
     FOREIGN KEY (appointment_id) REFERENCES appointments(id) ON DELETE SET NULL
 );
