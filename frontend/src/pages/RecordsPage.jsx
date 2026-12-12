@@ -174,11 +174,11 @@ export default function RecordsPage({ user }) {
                   )}
                   <span>{record.file_name}</span>
                 </div>
-                <a href={`http://localhost:5000${record.download_url}`}>
+                <a href={`http://${window.location.hostname}:5000${record.download_url}`}>
                   Download
                 </a>
               </div>
-            ))
+            ))  
           )}
         </div>
       </section>
