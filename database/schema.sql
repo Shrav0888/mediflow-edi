@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS users (
     full_name VARCHAR(120) NOT NULL,
     email VARCHAR(255) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
-    role ENUM('receptionist', 'doctor', 'patient') NOT NULL,
+        role ENUM('admin', 'receptionist', 'doctor', 'patient') NOT NULL,
     patient_id INT NULL UNIQUE,
     doctor_name VARCHAR(120) NULL,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,

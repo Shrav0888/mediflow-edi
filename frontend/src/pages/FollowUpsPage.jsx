@@ -146,10 +146,6 @@ export default function FollowUpsPage() {
         </button>
       </form>
 
-      <p className="demo-note">
-        Reminder status is saved as Pending. Automatic messages are not set up yet.
-      </p>
-
       <h3>Upcoming follow-ups</h3>
       <div className="appointment-list">
         {loading ? (

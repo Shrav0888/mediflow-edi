@@ -84,7 +84,6 @@ export default function RecordsPage({ user }) {
         <div className="section-heading">
           <div>
             <h2>Add medical document</h2>
-            <p>Use fictional demo records only.</p>
           </div>
         </div>
 
@@ -174,11 +173,11 @@ export default function RecordsPage({ user }) {
                   )}
                   <span>{record.file_name}</span>
                 </div>
-                <a href={`http://localhost:5000${record.download_url}`}>
+                <a href={`http://${window.location.hostname}:5000${record.download_url}`}>
                   Download
                 </a>
               </div>
-            ))
+            ))  
           )}
         </div>
       </section>
