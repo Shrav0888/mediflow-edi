@@ -10,6 +10,7 @@ export default function PatientHome({ user, onSignOut }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [doctors, setDoctors] = useState([])
 
   useEffect(() => {
     let active = true
@@ -48,6 +49,12 @@ export default function PatientHome({ user, onSignOut }) {
     }, 15000)
 
     return () => clearInterval(timer)
+  }, [])
+  
+    useEffect(() => {
+    apiRequest('/doctors')
+      .then(setDoctors)
+      .catch(() => {})
   }, [])
   
   async function bookAppointment(event) {
@@ -181,9 +188,9 @@ export default function PatientHome({ user, onSignOut }) {
                   Doctor
                   <select name="doctor" required defaultValue="">
                     <option value="" disabled>Select a doctor</option>
-                    <option>Dr. Mehta</option>
-                    <option>Dr. Rao</option>
-                    <option>Dr. Kulkarni</option>
+                    {doctors.map((name) => (
+                    <option key={name}>{name}</option>
+                  ))}
                   </select>
                 </label>
                 <label>

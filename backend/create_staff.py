@@ -8,15 +8,20 @@ from werkzeug.security import generate_password_hash
 def main():
     full_name = input("Staff member's name: ").strip()
     email = input("Staff email: ").strip().lower()
-    role = input("Role (doctor or receptionist): ").strip().lower()
+    role = input("Role (admin, doctor or receptionist): ").strip().lower()
 
     if not full_name or not email:
         print("Name and email are required.")
         return
 
-    if role not in ("doctor", "receptionist"):
-        print("Role must be doctor or receptionist.")
+    if role not in ("admin", "doctor", "receptionist"):
+        print("Role must be admin, doctor or receptionist.")
         return
+
+    doctor_name = None
+    if role == "doctor":
+        doctor_name = input("Name shown on appointments (e.g. Dr. Mehta): ").strip()
+        doctor_name = doctor_name or full_name
 
     password = getpass("Choose a password (at least 8 characters): ")
     confirm = getpass("Type the password again: ")
@@ -31,8 +36,6 @@ def main():
     try:
         connection = get_db_connection()
         cursor = connection.cursor()
-        doctor_name = full_name if role == "doctor" else None
-
         cursor.execute(
             """
             INSERT INTO users

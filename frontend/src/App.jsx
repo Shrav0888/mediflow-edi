@@ -6,6 +6,7 @@ import PatientHome from './pages/PatientHome'
 import RecordsPage from './pages/RecordsPage'
 import FollowUpsPage from './pages/FollowUpsPage'
 import PatientsPage from './pages/PatientsPage'
+import AdminHome from './pages/AdminHome'
 
 function App() {
   const [user, setUser] = useState(null)
@@ -19,6 +20,7 @@ function App() {
   const [notice, setNotice] = useState('')
   const [patients, setPatients] = useState([])
   const [followUpCount, setFollowUpCount] = useState(0)
+  const [doctors, setDoctors] = useState([])
   const canBookAppointments = user?.role === 'receptionist'
 
   useEffect(() => {
@@ -43,7 +45,7 @@ function App() {
   useEffect(() => {
     let active = true
 
-    if (!user || user.role === 'patient') {
+      if (!user || user.role === 'patient' || user.role === 'admin') {
       setAppointments([])
       setLoading(false)
       return () => {
@@ -87,7 +89,7 @@ function App() {
   }, [user])
   
     useEffect(() => {
-    if (!user || user.role === 'patient') return undefined
+    if (!user || user.role === 'patient' || user.role === 'admin') return undefined
 
     let active = true
     apiRequest('/follow-ups')
@@ -103,6 +105,21 @@ function App() {
       active = false
     }
   }, [user, activePage])
+
+    useEffect(() => {
+    if (user?.role !== 'receptionist') return undefined
+
+    let active = true
+    apiRequest('/doctors')
+      .then((names) => {
+        if (active) setDoctors(names)
+      })
+      .catch(() => {})
+
+    return () => {
+      active = false
+    }
+  }, [user])
 
   async function addAppointment(event) {
     event.preventDefault()
@@ -190,7 +207,11 @@ function App() {
   if (!user) {
     return <LoginPage onSignedIn={setUser} />
   }
-
+  
+  if (user.role === 'admin') {
+    return <AdminHome user={user} onSignOut={handleSignOut} />
+  }
+  
   if (user.role === 'patient') {
     return <PatientHome user={user} onSignOut={handleSignOut} />
   }
@@ -295,9 +316,9 @@ function App() {
                 Doctor
                 <select name="doctor" required defaultValue="">
                   <option value="" disabled>Select a doctor</option>
-                  <option>Dr. Mehta</option>
-                  <option>Dr. Rao</option>
-                  <option>Dr. Kulkarni</option>
+                    {doctors.map((name) => (
+                     <option key={name}>{name}</option>
+                  ))}
                 </select>
               </label>
               <label>
@@ -426,7 +447,6 @@ function App() {
             <div className="section-heading">
               <div>
                 <h2>Appointment list</h2>
-                <p>Appointments currently shown in this demo.</p>
               </div>
               {canBookAppointments && (
                 <button className="primary-button" onClick={() => setBookingOpen(true)}>
@@ -478,13 +498,10 @@ function App() {
           <section className="content-card coming-soon">
             <span className="stat-icon blue">✦</span>
             <h2>{activePage}</h2>
-            <p>This section will be connected as the team builds its features.</p>
           </section>
         )}
 
-        <p className="demo-note">
-          Appointments are loaded from the MediFlow database.
-        </p>
+        
       </main>
     </div>
   )

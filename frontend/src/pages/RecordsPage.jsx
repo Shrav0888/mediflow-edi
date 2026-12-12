@@ -84,7 +84,6 @@ export default function RecordsPage({ user }) {
         <div className="section-heading">
           <div>
             <h2>Add medical document</h2>
-            <p>Use fictional demo records only.</p>
           </div>
         </div>
 

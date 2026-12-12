@@ -1210,7 +1210,254 @@ def queue():
             connection.close()
 
 
-@app.errorhandler(404)
+STAFF_COLUMNS = "id, full_name, email, role, doctor_name, is_active, created_at"
+
+
+def _staff_view(row):
+    created_at = row["created_at"]
+    return {
+        "id": row["id"],
+        "full_name": row["full_name"],
+        "email": row["email"],
+        "role": row["role"],
+        "doctor_name": row["doctor_name"],
+        "is_active": bool(row["is_active"]),
+        "created_at": created_at.isoformat() if created_at else None,
+    }
+
+
+@app.get("/api/doctors")
+@login_required
+def list_doctors():
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT doctor_name
+            FROM users
+            WHERE role = 'doctor'
+              AND is_active = TRUE
+              AND doctor_name IS NOT NULL
+            ORDER BY doctor_name
+            """
+        )
+        return jsonify([row["doctor_name"] for row in cursor.fetchall()])
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.get("/api/admin/staff")
+@role_required("admin")
+def list_staff():
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            f"""
+            SELECT {STAFF_COLUMNS}
+            FROM users
+            WHERE role IN ('doctor', 'receptionist', 'admin')
+            ORDER BY FIELD(role, 'admin', 'doctor', 'receptionist'), full_name
+            """
+        )
+        return jsonify([_staff_view(row) for row in cursor.fetchall()])
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.post("/api/admin/staff")
+@role_required("admin")
+def create_staff_account():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _error("Send the staff details as JSON.", 400)
+
+    full_name = str(body.get("full_name") or "").strip()
+    email = str(body.get("email") or "").strip().lower()
+    role = str(body.get("role") or "").strip().lower()
+    password = str(body.get("password") or "")
+    doctor_name = str(body.get("doctor_name") or "").strip() or full_name
+
+    if not full_name or not email or "@" not in email:
+        return _error("Enter a name and a valid email.", 400)
+
+    if role not in ("doctor", "receptionist"):
+        return _error("Role must be doctor or receptionist.", 400)
+
+    if len(password) < 8:
+        return _error("Password must be at least 8 characters.", 400)
+
+    if role != "doctor":
+        doctor_name = None
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute("SELECT id FROM users WHERE email = %s", (email,))
+        if cursor.fetchone():
+            return _error("An account with that email already exists.", 409)
+
+        if doctor_name:
+            cursor.execute(
+                "SELECT id FROM users WHERE role = 'doctor' AND doctor_name = %s",
+                (doctor_name,),
+            )
+            if cursor.fetchone():
+                return _error("A doctor with that appointment name already exists.", 409)
+
+        cursor.execute(
+            """
+            INSERT INTO users
+                (full_name, email, password_hash, role, doctor_name)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (full_name, email, generate_password_hash(password), role, doctor_name),
+        )
+        new_id = cursor.lastrowid
+        connection.commit()
+
+        cursor.execute(
+            f"SELECT {STAFF_COLUMNS} FROM users WHERE id = %s", (new_id,)
+        )
+        return jsonify(_staff_view(cursor.fetchone())), 201
+
+    except mysql.connector.IntegrityError:
+        if connection:
+            connection.rollback()
+        return _error("An account with that email already exists.", 409)
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.patch("/api/admin/staff/<int:user_id>/active")
+@role_required("admin")
+def set_staff_active(user_id):
+    body = request.get_json(silent=True)
+    is_active = body.get("is_active") if isinstance(body, dict) else None
+
+    if not isinstance(is_active, bool):
+        return _error("is_active must be true or false.", 400)
+
+    if user_id == session.get("user_id") and not is_active:
+        return _error("You cannot deactivate your own account.", 400)
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute(
+            """
+            SELECT id FROM users
+            WHERE id = %s AND role IN ('doctor', 'receptionist', 'admin')
+            """,
+            (user_id,),
+        )
+        if cursor.fetchone() is None:
+            return _error("Staff account not found.", 404)
+
+        cursor.execute(
+            "UPDATE users SET is_active = %s WHERE id = %s",
+            (is_active, user_id),
+        )
+        connection.commit()
+
+        cursor.execute(
+            f"SELECT {STAFF_COLUMNS} FROM users WHERE id = %s", (user_id,)
+        )
+        return jsonify(_staff_view(cursor.fetchone()))
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.patch("/api/admin/staff/<int:user_id>/password")
+@role_required("admin")
+def reset_staff_password(user_id):
+    body = request.get_json(silent=True)
+    password = str(body.get("password") or "") if isinstance(body, dict) else ""
+
+    if len(password) < 8:
+        return _error("Password must be at least 8 characters.", 400)
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute(
+            """
+            SELECT id FROM users
+            WHERE id = %s AND role IN ('doctor', 'receptionist', 'admin')
+            """,
+            (user_id,),
+        )
+        if cursor.fetchone() is None:
+            return _error("Staff account not found.", 404)
+
+        cursor.execute(
+            "UPDATE users SET password_hash = %s WHERE id = %s",
+            (generate_password_hash(password), user_id),
+        )
+        connection.commit()
+        return jsonify(message="Password updated.")
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()@app.errorhandler(404)
 def not_found(_):
     return _error("Not found.", 404)
 
