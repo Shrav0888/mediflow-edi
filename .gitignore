@@ -5,6 +5,7 @@ backend/.venv/
 .env
 __pycache__/
 
+
 # Android Studio
 **/.gradle/
 **/build/
@@ -13,3 +14,5 @@ __pycache__/
 
 # Private uploaded records
 backend/uploads/
+/backend/uploads/
+

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">MediFlow</string>
+    <string name="title_activity_main">MediFlow</string>
+    <string name="package_name">com.mediflow.app</string>
+    <string name="custom_url_scheme">com.mediflow.app</string>
+</resources>

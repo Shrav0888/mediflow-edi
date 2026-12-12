@@ -1,150 +1,1463 @@
-"""MediFlow backend: health check and appointment queue."""
+"""MediFlow backend: MySQL-backed appointments and queue."""
 
-from datetime import datetime, timezone
-from threading import Lock
+import os
+from datetime import datetime
+from functools import wraps
+from pathlib import Path
+from uuid import uuid4
 
-from flask import Flask, jsonify, request
+import mysql.connector
+from dotenv import load_dotenv
+from flask import Flask, jsonify, request, send_file, session
+from flask_cors import CORS
+from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import secure_filename
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
+RECORD_UPLOAD_DIR = BASE_DIR / "backend" / "uploads" / "records"
+ALLOWED_RECORD_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
+MAX_RECORD_FILE_SIZE = 5 * 1024 * 1024
 
 app = Flask(__name__)
-app.json.sort_keys = False  # keep fields in the order written below
+app.config.update(
+    SECRET_KEY=os.getenv("FLASK_SECRET_KEY"),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=False,
+    MAX_CONTENT_LENGTH=MAX_RECORD_FILE_SIZE,
+)
 
-# ---- Queue settings --------------------------------------------------------
-CONSULTATION_MINUTES = 10  # assumed length of one consultation
+CORS(
+    app,
+    resources={
+        r"/api/*": {
+            "origins": [
+                r"http://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+):5173"
+            ]
+        }
+    },
+    supports_credentials=True,
+)
+app.json.sort_keys = False
+
+CONSULTATION_MINUTES = 10
 STATUSES = ("Waiting", "In Consultation", "Completed")
-_STATUS_LOOKUP = {s.lower(): s for s in STATUSES}
+_STATUS_LOOKUP = {status.lower(): status for status in STATUSES}
 
-# ---- In-memory storage (cleared every time the server restarts) ------------
-appointments = {}  # token -> appointment dict
-_next_token = 1
-_lock = Lock()
+_APPOINTMENT_QUERY = """
+    SELECT
+        t.token_number AS token,
+        t.patient_id,
+        p.full_name AS patient_name,
+        a.doctor_name AS doctor,
+        a.appointment_date,
+        a.appointment_time,
+        t.queue_status AS status,
+        t.estimated_wait_mins,
+        a.created_at
+    FROM tokens AS t
+    JOIN appointments AS a ON a.id = t.appointment_id
+    JOIN patients AS p ON p.id = t.patient_id
+"""
 
 
-def _now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+def get_db_connection():
+    """Open a connection using the private settings in the project .env file."""
+    password = os.getenv("DB_PASSWORD")
+    if not password:
+        raise RuntimeError("DB_PASSWORD is missing from the project .env file")
+
+    return mysql.connector.connect(
+        host=os.getenv("DB_HOST", "127.0.0.1"),
+        port=int(os.getenv("DB_PORT", "3306")),
+        user=os.getenv("DB_USER", "root"),
+        password=password,
+        database=os.getenv("DB_NAME", "mediflow"),
+    )
 
 
 def _error(message, code):
     return jsonify(error=message), code
 
 
-def _patients_ahead(token):
-    """Patients with a lower token who are still waiting or being seen."""
-    return sum(
-        1
-        for a in appointments.values()
-        if a["token"] < token and a["status"] in ("Waiting", "In Consultation")
+def _database_error():
+    app.logger.exception("MediFlow database operation failed")
+    return _error("Database operation failed. Check MySQL and the .env settings.", 503)
+
+
+def login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if session.get("user_id") is None:
+            return _error("Please sign in first.", 401)
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def role_required(*allowed_roles):
+    def decorator(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            if session.get("user_id") is None:
+                return _error("Please sign in first.", 401)
+
+            if session.get("role") not in allowed_roles:
+                return _error("You do not have permission for this action.", 403)
+
+            return view(*args, **kwargs)
+
+        return wrapped
+
+    return decorator
+
+
+def _refresh_wait_estimates(cursor):
+    """Update saved wait estimates based on the current queue order."""
+    cursor.execute(
+        """
+        SELECT token_number, queue_status
+        FROM tokens
+        ORDER BY token_number
+        """
+    )
+
+    people_ahead = 0
+    for row in cursor.fetchall():
+        status = row["queue_status"]
+        wait_minutes = (
+            people_ahead * CONSULTATION_MINUTES if status == "Waiting" else 0
+        )
+        cursor.execute(
+            """
+            UPDATE tokens
+            SET estimated_wait_mins = %s
+            WHERE token_number = %s
+            """,
+            (wait_minutes, row["token_number"]),
+        )
+        if status in ("Waiting", "In Consultation"):
+            people_ahead += 1
+
+
+def _appointment_views(cursor):
+    """Return appointment rows in token order with current wait estimates."""
+    cursor.execute(_APPOINTMENT_QUERY + " ORDER BY t.token_number")
+    rows = cursor.fetchall()
+
+    people_ahead = 0
+    result = []
+
+    for row in rows:
+        status = row["status"]
+        waiting = status == "Waiting"
+        wait_minutes = people_ahead * CONSULTATION_MINUTES if waiting else None
+
+        appointment_date = row["appointment_date"]
+        appointment_time = row["appointment_time"]
+        created_at = row["created_at"]
+
+        result.append(
+            {
+                "token": row["token"],
+                "patient_id": row["patient_id"],
+                "patient": row["patient_name"],
+                "patient_name": row["patient_name"],
+                "doctor": row["doctor"],
+                "date": appointment_date.isoformat() if appointment_date else None,
+                "appointment_date": (
+                    appointment_date.isoformat() if appointment_date else None
+                ),
+                "time": str(appointment_time)[:5] if appointment_time else None,
+                "appointment_time": (
+                    str(appointment_time)[:5] if appointment_time else None
+                ),
+                "status": status,
+                "patients_ahead": people_ahead if waiting else None,
+                "wait": wait_minutes,
+                "estimated_wait_minutes": wait_minutes,
+                "issued_at": created_at.isoformat() if created_at else None,
+            }
+        )
+
+        if status in ("Waiting", "In Consultation"):
+            people_ahead += 1
+
+    return result
+
+def _visible_to_current_user(appointments):
+    """Doctors only see appointments booked under their own name."""
+    if session.get("role") == "doctor":
+        doctor_name = session.get("doctor_name")
+        return [a for a in appointments if a["doctor"] == doctor_name]
+    return appointments
+
+@app.post("/api/auth/register")
+def register_patient():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _error("Send your name, email, and password as JSON.", 400)
+
+    full_name = str(body.get("full_name") or "").strip()
+    email = str(body.get("email") or "").strip().lower()
+    password = str(body.get("password") or "")
+    phone = str(body.get("phone") or "").strip() or None
+
+    if not full_name or not email or not password:
+        return _error("Name, email, and password are required.", 400)
+
+    if len(password) < 8:
+        return _error("Password must be at least 8 characters.", 400)
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute("SELECT id FROM users WHERE email = %s", (email,))
+        if cursor.fetchone():
+            return _error("An account with that email already exists.", 409)
+
+        cursor.execute(
+            "INSERT INTO patients (full_name, phone) VALUES (%s, %s)",
+            (full_name, phone),
+        )
+        patient_id = cursor.lastrowid
+
+        password_hash = generate_password_hash(password)
+        cursor.execute(
+            """
+            INSERT INTO users
+                (full_name, email, password_hash, role, patient_id)
+            VALUES (%s, %s, %s, 'patient', %s)
+            """,
+            (full_name, email, password_hash, patient_id),
+        )
+        user_id = cursor.lastrowid
+        connection.commit()
+
+        session.clear()
+        session["user_id"] = user_id
+        session["full_name"] = full_name
+        session["email"] = email
+        session["role"] = "patient"
+        session["patient_id"] = patient_id
+
+        return jsonify(
+            user={
+                "id": user_id,
+                "full_name": full_name,
+                "email": email,
+                "role": "patient",
+            }
+        ), 201
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.post("/api/auth/login")
+def login():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _error("Send your email and password as JSON.", 400)
+
+    email = str(body.get("email") or "").strip().lower()
+    password = str(body.get("password") or "")
+
+    if not email or not password:
+        return _error("Email and password are required.", 400)
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT id, full_name, email, password_hash, role,
+                   patient_id, doctor_name, is_active
+            FROM users
+            WHERE email = %s
+            """,
+            (email,),
+        )
+        user = cursor.fetchone()
+
+        if (
+            user is None
+            or not user["is_active"]
+            or not check_password_hash(user["password_hash"], password)
+        ):
+            return _error("Email or password is incorrect.", 401)
+
+        session.clear()
+        session["user_id"] = user["id"]
+        session["full_name"] = user["full_name"]
+        session["email"] = user["email"]
+        session["role"] = user["role"]
+        session["patient_id"] = user["patient_id"]
+        session["doctor_name"] = user["doctor_name"]
+
+        return jsonify(
+            user={
+                "id": user["id"],
+                "full_name": user["full_name"],
+                "email": user["email"],
+                "role": user["role"],
+            }
+        )
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.post("/api/auth/logout")
+def logout():
+    session.clear()
+    return jsonify(message="Signed out.")
+
+
+@app.get("/api/auth/me")
+def current_user():
+    if session.get("user_id") is None:
+        return _error("Please sign in first.", 401)
+
+    return jsonify(
+        user={
+            "id": session["user_id"],
+            "full_name": session.get("full_name"),
+            "email": session.get("email"),
+            "role": session.get("role"),
+        }
     )
 
 
-def _view(appt):
-    """Copy of an appointment with the wait estimate added (Waiting only)."""
-    data = dict(appt)
-    if appt["status"] == "Waiting":
-        ahead = _patients_ahead(appt["token"])
-        data["patients_ahead"] = ahead
-        data["estimated_wait_minutes"] = ahead * CONSULTATION_MINUTES
-    else:
-        data["patients_ahead"] = None
-        data["estimated_wait_minutes"] = None
-    return data
+def _patient_appointment_views(cursor, patient_id):
+    return [
+        {
+            "token": item["token"],
+            "patient": item["patient_name"],
+            "doctor": item["doctor"],
+            "date": item["date"],
+            "time": item["time"],
+            "status": item["status"],
+            "wait": item["wait"],
+            "patients_ahead": item["patients_ahead"],
+        }
+        for item in _appointment_views(cursor)
+        if item["patient_id"] == patient_id
+    ]
+
+@app.get("/api/patient/appointments")
+@role_required("patient")
+def list_patient_appointments():
+    patient_id = session.get("patient_id")
+    if not patient_id:
+        return _error("This patient account is not linked to a patient record.", 403)
+
+    connection = None
+    cursor = None
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        return jsonify(_patient_appointment_views(cursor, patient_id))
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
 
 
-# ---- Routes ----------------------------------------------------------------
-@app.get("/api/health")
-def health():
-    """Simple check that the server is up."""
-    return jsonify(status="ok", message="MediFlow backend is running")
-
-
-@app.post("/api/appointments")
-def create_appointment():
-    """Issue the next token for a new appointment."""
-    global _next_token
+@app.post("/api/patient/appointments")
+@role_required("patient")
+def create_patient_appointment():
+    patient_id = session.get("patient_id")
+    if not patient_id:
+        return _error("This patient account is not linked to a patient record.", 403)
 
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
-        return _error('Send a JSON body, e.g. {"patient_name": "Asha Patil"}.', 400)
+        return _error("Send the appointment details as JSON.", 400)
 
-    name = str(body.get("patient_name") or "").strip()
-    if not name:
-        return _error("patient_name is required.", 400)
+    doctor = str(body.get("doctor") or "").strip()
+    appointment_date = str(body.get("date") or "").strip()
+    appointment_time = str(body.get("time") or "").strip()
 
-    with _lock:
-        token = _next_token
-        _next_token += 1
-        now = _now()
-        appt = {
-            "token": token,
-            "patient_name": name,
-            "doctor": str(body.get("doctor") or "").strip() or None,
-            "reason": str(body.get("reason") or "").strip() or None,
-            "status": "Waiting",
-            "issued_at": now,
-            "updated_at": now,
-        }
-        appointments[token] = appt
-        return jsonify(_view(appt)), 201
+    if not doctor or not appointment_date or not appointment_time:
+        return _error("Doctor, date, and time are required.", 400)
+
+    try:
+        datetime.strptime(appointment_date, "%Y-%m-%d")
+        datetime.strptime(appointment_time, "%H:%M")
+        appointment_time = f"{appointment_time}:00"
+    except ValueError:
+        return _error("Use date YYYY-MM-DD and time HH:MM.", 400)
+
+    connection = None
+    cursor = None
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute(
+            """
+            INSERT INTO appointments
+                (patient_id, doctor_name, appointment_date, appointment_time, status)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (patient_id, doctor, appointment_date, appointment_time, "Waiting"),
+        )
+        appointment_id = cursor.lastrowid
+
+        cursor.execute(
+            "SELECT COALESCE(MAX(token_number), 0) + 1 AS next_token FROM tokens"
+        )
+        token = cursor.fetchone()["next_token"]
+
+        cursor.execute(
+            """
+            INSERT INTO tokens
+                (appointment_id, patient_id, token_number, queue_status)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (appointment_id, patient_id, token, "Waiting"),
+        )
+
+        _refresh_wait_estimates(cursor)
+        connection.commit()
+
+        appointments = _patient_appointment_views(cursor, patient_id)
+        created = next(item for item in appointments if item["token"] == token)
+        return jsonify(created), 201
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.get("/api/health")
+def health():
+    return jsonify(status="ok", message="MediFlow backend is running")
+
+
+@app.get("/api/health/db")
+def database_health():
+    connection = None
+    cursor = None
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor()
+        cursor.execute("SELECT 1")
+        cursor.fetchone()
+        return jsonify(status="ok", database="connected")
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+@app.get("/api/patients")
+@role_required("doctor", "receptionist")
+def list_patients():
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            "SELECT id, full_name FROM patients ORDER BY full_name"
+        )
+        return jsonify(cursor.fetchall())
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+def _follow_up_view(row):
+    follow_up_date = row["follow_up_date"]
+
+    return {
+        "id": row["id"],
+        "patient_id": row["patient_id"],
+        "patient_name": row["patient_name"],
+        "follow_up_date": (
+            follow_up_date.isoformat() if follow_up_date else None
+        ),
+        "notes": row["notes"],
+        "reminder_sent": bool(row["reminder_sent"]),
+        "status": row["status"],
+        "reminder_status": row["status"],
+    }
+
+
+@app.get("/api/follow-ups")
+@role_required("doctor", "receptionist")
+def list_follow_ups():
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT
+                f.id,
+                f.patient_id,
+                p.full_name AS patient_name,
+                f.follow_up_date,
+                f.notes,
+                f.reminder_sent, f.status
+            FROM follow_ups AS f
+            JOIN patients AS p ON p.id = f.patient_id
+            ORDER BY f.follow_up_date, f.id DESC
+            """
+        )
+
+        return jsonify([_follow_up_view(row) for row in cursor.fetchall()])
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.post("/api/follow-ups")
+@role_required("doctor", "receptionist")
+def create_follow_up():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _error("Send patient_id, follow_up_date, and notes as JSON.", 400)
+
+    try:
+        patient_id = int(body.get("patient_id"))
+    except (TypeError, ValueError):
+        return _error("Choose a patient.", 400)
+
+    follow_up_date = str(body.get("follow_up_date") or "").strip()
+    notes = str(body.get("notes") or "").strip() or None
+
+    try:
+        datetime.strptime(follow_up_date, "%Y-%m-%d")
+    except ValueError:
+        return _error("Use date format YYYY-MM-DD.", 400)
+
+    if notes and len(notes) > 255:
+        return _error("The note must be 255 characters or fewer.", 400)
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute("SELECT id FROM patients WHERE id = %s", (patient_id,))
+        if cursor.fetchone() is None:
+            return _error("Patient not found.", 404)
+
+        cursor.execute(
+            """
+            INSERT INTO follow_ups (patient_id, follow_up_date, notes)
+            VALUES (%s, %s, %s)
+            """,
+            (patient_id, follow_up_date, notes),
+        )
+        follow_up_id = cursor.lastrowid
+        connection.commit()
+
+        cursor.execute(
+            """
+            SELECT
+                f.id,
+                f.patient_id,
+                p.full_name AS patient_name,
+                f.follow_up_date,
+                f.notes,
+                f.reminder_sent, f.status
+            FROM follow_ups AS f
+            JOIN patients AS p ON p.id = f.patient_id
+            WHERE f.id = %s
+            """,
+            (follow_up_id,),
+        )
+        return jsonify(_follow_up_view(cursor.fetchone())), 201
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+@app.get("/api/patient/follow-ups")
+@role_required("patient")
+def list_patient_follow_ups():
+    patient_id = session.get("patient_id")
+    if not patient_id:
+        return _error("This patient account is not linked to a patient record.", 403)
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT
+                f.id,
+                f.patient_id,
+                p.full_name AS patient_name,
+                f.follow_up_date,
+                f.notes,
+                f.reminder_sent, f.status
+            FROM follow_ups AS f
+            JOIN patients AS p ON p.id = f.patient_id
+            WHERE f.patient_id = %s
+            ORDER BY f.follow_up_date, f.id DESC
+            """,
+            (patient_id,),
+        )
+
+        return jsonify([_follow_up_view(row) for row in cursor.fetchall()])
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+@app.patch("/api/follow-ups/<int:follow_up_id>/status")
+@role_required("doctor", "receptionist")
+def update_follow_up_status(follow_up_id):
+    body = request.get_json(silent=True)
+    status = str(body.get("status") or "").strip() if isinstance(body, dict) else ""
+
+    if status not in ("Pending", "Completed"):
+        return _error("status must be Pending or Completed.", 400)
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute("SELECT id FROM follow_ups WHERE id = %s", (follow_up_id,))
+        if cursor.fetchone() is None:
+            return _error("Follow-up not found.", 404)
+
+        cursor.execute(
+            "UPDATE follow_ups SET status = %s WHERE id = %s",
+            (status, follow_up_id),
+        )
+        connection.commit()
+
+        cursor.execute(
+            """
+            SELECT
+                f.id,
+                f.patient_id,
+                p.full_name AS patient_name,
+                f.follow_up_date,
+                f.notes,
+                f.reminder_sent, f.status
+            FROM follow_ups AS f
+            JOIN patients AS p ON p.id = f.patient_id
+            WHERE f.id = %s
+            """,
+            (follow_up_id,),
+        )
+        return jsonify(_follow_up_view(cursor.fetchone()))
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()                        
+
+@app.get("/api/records")
+@role_required("patient", "doctor")
+def list_records():
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        query = """
+            SELECT
+                d.id,
+                d.patient_id,
+                p.full_name AS patient_name,
+                d.title,
+                d.document_type,
+                d.document_date,
+                d.file_name,
+                d.uploaded_at
+            FROM medical_documents AS d
+            JOIN patients AS p ON p.id = d.patient_id
+        """
+        parameters = ()
+
+        if session.get("role") == "patient":
+            patient_id = session.get("patient_id")
+            if not patient_id:
+                return _error("This patient account is not linked to a patient record.", 403)
+
+            query += " WHERE d.patient_id = %s"
+            parameters = (patient_id,)
+
+        query += " ORDER BY d.uploaded_at DESC"
+        cursor.execute(query, parameters)
+
+        records = []
+        for row in cursor.fetchall():
+            records.append(
+                {
+                    "id": row["id"],
+                    "patient_id": row["patient_id"],
+                    "patient_name": row["patient_name"],
+                    "title": row["title"],
+                    "type": row["document_type"],
+                    "date": (
+                        row["document_date"].isoformat()
+                        if row["document_date"]
+                        else None
+                    ),
+                    "file_name": row["file_name"],
+                    "download_url": f"/api/records/{row['id']}/file",
+                    "uploaded_at": (
+                        row["uploaded_at"].isoformat()
+                        if row["uploaded_at"]
+                        else None
+                    ),
+                }
+            )
+
+        return jsonify(records)
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+@app.post("/api/records")
+@role_required("patient", "doctor")
+def upload_record():
+    title = request.form.get("title", "").strip()
+    document_type = request.form.get("document_type", "").strip()
+    document_date_text = request.form.get("document_date", "").strip()
+    uploaded_file = request.files.get("file")
+
+    allowed_types = {
+        "Prescription",
+        "Test Result",
+        "Lab Report",
+        "Consultation Note",
+    }
+
+    if not title or not document_date_text or not uploaded_file:
+        return _error("Title, document date, and file are required.", 400)
+
+    if document_type not in allowed_types:
+        return _error("Choose a valid document type.", 400)
+
+    try:
+        document_date = datetime.strptime(
+            document_date_text, "%Y-%m-%d"
+        ).date()
+    except ValueError:
+        return _error("Use date format YYYY-MM-DD.", 400)
+
+    patient_id = session.get("patient_id")
+    if session.get("role") != "patient":
+        try:
+            patient_id = int(request.form.get("patient_id", ""))
+        except ValueError:
+            return _error("Choose a patient.", 400)
+
+    if not patient_id:
+        return _error("This account is not linked to a patient.", 400)
+
+    original_name = secure_filename(uploaded_file.filename or "")
+    if not original_name:
+        return _error("Choose a valid file.", 400)
+
+    extension = Path(original_name).suffix.lower()
+    if extension not in ALLOWED_RECORD_EXTENSIONS:
+        return _error("Only PDF, PNG, JPG, and JPEG files are allowed.", 400)
+
+    stored_name = f"{uuid4().hex}{extension}"
+    stored_path = RECORD_UPLOAD_DIR / stored_name
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute("SELECT id FROM patients WHERE id = %s", (patient_id,))
+        if cursor.fetchone() is None:
+            return _error("That patient could not be found.", 404)
+
+        RECORD_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        uploaded_file.save(stored_path)
+
+        cursor.execute(
+            """
+            INSERT INTO medical_documents
+                (patient_id, title, document_type, document_date, file_name, file_path)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (
+                patient_id,
+                title,
+                document_type,
+                document_date,
+                original_name,
+                stored_name,
+            ),
+        )
+        record_id = cursor.lastrowid
+        connection.commit()
+
+        return jsonify(
+            {
+                "id": record_id,
+                "patient_id": patient_id,
+                "title": title,
+                "type": document_type,
+                "date": document_date.isoformat(),
+                "file_name": original_name,
+                "download_url": f"/api/records/{record_id}/file",
+            }
+        ), 201
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        if stored_path.exists():
+            stored_path.unlink()
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.get("/api/records/<int:record_id>/file")
+@role_required("patient", "doctor")
+def download_record(record_id):
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT patient_id, file_name, file_path
+            FROM medical_documents
+            WHERE id = %s
+            """,
+            (record_id,),
+        )
+        record = cursor.fetchone()
+
+        if record is None:
+            return _error("Record not found.", 404)
+
+        if (
+            session.get("role") == "patient"
+            and record["patient_id"] != session.get("patient_id")
+        ):
+            return _error("Record not found.", 404)
+
+        stored_name = record["file_path"]
+        if Path(stored_name).name != stored_name:
+            return _error("Record file not found.", 404)
+
+        file_path = RECORD_UPLOAD_DIR / stored_name
+        if not file_path.is_file():
+            return _error("Record file not found.", 404)
+
+        return send_file(
+            file_path,
+            as_attachment=True,
+            download_name=record["file_name"],
+        )
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.errorhandler(413)
+def file_too_large(_):
+    return _error("File is too large. The limit is 5 MB.", 413)
+
+@app.post("/api/appointments")
+@role_required("receptionist")
+def create_appointment():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _error("Send the appointment details as JSON.", 400)
+
+    patient_name = str(
+        body.get("patient_name") or body.get("patient") or ""
+    ).strip()
+    doctor = str(body.get("doctor") or body.get("doctor_name") or "").strip()
+    appointment_date = str(
+        body.get("appointment_date") or body.get("date") or ""
+    ).strip()
+    appointment_time = str(
+        body.get("appointment_time") or body.get("time") or ""
+    ).strip()
+
+    raw_patient_id = body.get("patient_id")
+    patient_id = None
+    if raw_patient_id not in (None, ""):
+        try:
+            patient_id = int(raw_patient_id)
+        except (TypeError, ValueError):
+            return _error("Choose a valid patient.", 400)
+    elif not patient_name:
+        return _error("Choose a patient or enter a new patient name.", 400)
+    
+    if not doctor:
+        return _error("doctor is required.", 400)
+    if not appointment_date:
+        return _error("date is required.", 400)
+
+    try:
+        datetime.strptime(appointment_date, "%Y-%m-%d")
+        if appointment_time:
+            datetime.strptime(appointment_time, "%H:%M")
+            appointment_time = f"{appointment_time}:00"
+    except ValueError:
+        return _error("Use date YYYY-MM-DD and time HH:MM.", 400)
+
+    connection = None
+    cursor = None
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        if patient_id is not None:
+            cursor.execute("SELECT id FROM patients WHERE id = %s", (patient_id,))
+            if cursor.fetchone() is None:
+                return _error("Patient not found.", 404)
+        else:
+            cursor.execute(
+                "INSERT INTO patients (full_name, phone) VALUES (%s, %s)",
+                (patient_name, body.get("phone")),
+            )
+            patient_id = cursor.lastrowid
+
+        cursor.execute(
+            """
+            INSERT INTO appointments
+                (patient_id, doctor_name, appointment_date, appointment_time, status)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (
+                patient_id,
+                doctor,
+                appointment_date,
+                appointment_time or None,
+                "Waiting",
+            ),
+        )
+        appointment_id = cursor.lastrowid
+
+        cursor.execute(
+            "SELECT COALESCE(MAX(token_number), 0) + 1 AS next_token FROM tokens"
+        )
+        token = cursor.fetchone()["next_token"]
+
+        cursor.execute(
+            """
+            INSERT INTO tokens
+                (appointment_id, patient_id, token_number, queue_status)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (appointment_id, patient_id, token, "Waiting"),
+        )
+
+        _refresh_wait_estimates(cursor)
+        connection.commit()
+
+        appointments = _appointment_views(cursor)
+        created = next(item for item in appointments if item["token"] == token)
+        return jsonify(created), 201
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
 
 
 @app.get("/api/appointments")
+@role_required("doctor", "receptionist")
 def list_appointments():
-    """All appointments in token order. Optional filter: ?status=Waiting"""
-    wanted = None
-    raw = request.args.get("status")
-    if raw:
-        wanted = _STATUS_LOOKUP.get(raw.strip().lower())
-        if wanted is None:
+    raw_status = request.args.get("status")
+    wanted_status = None
+
+    if raw_status:
+        wanted_status = _STATUS_LOOKUP.get(raw_status.strip().lower())
+        if wanted_status is None:
             return _error(f"status must be one of: {', '.join(STATUSES)}.", 400)
 
-    with _lock:
-        ordered = sorted(appointments.values(), key=lambda a: a["token"])
-        items = [_view(a) for a in ordered if wanted is None or a["status"] == wanted]
-    return jsonify(items)
+    connection = None
+    cursor = None
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        appointments = _appointment_views(cursor)
+        appointments = _visible_to_current_user(appointments)
+
+        if wanted_status:
+            appointments = [
+                appointment
+                for appointment in appointments
+                if appointment["status"] == wanted_status
+            ]
+
+        return jsonify(appointments)
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
 
 
 @app.get("/api/appointments/<int:token>")
+@role_required("doctor", "receptionist")
 def get_appointment(token):
-    with _lock:
-        appt = appointments.get(token)
-        if appt is None:
+    connection = None
+    cursor = None
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        appointments = _appointment_views(cursor)
+        appointments = _visible_to_current_user(appointments)
+        appointment = next(
+            (item for item in appointments if item["token"] == token),
+            None,
+        )
+        if appointment is None:
             return _error(f"No appointment with token {token}.", 404)
-        return jsonify(_view(appt))
+        return jsonify(appointment)
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
 
 
 @app.patch("/api/appointments/<int:token>/status")
+@role_required("doctor", "receptionist")
 def update_status(token):
-    """Staff sets Waiting, In Consultation or Completed."""
     body = request.get_json(silent=True)
-    raw = body.get("status") if isinstance(body, dict) else None
-    status = _STATUS_LOOKUP.get(str(raw or "").strip().lower())
+    raw_status = body.get("status") if isinstance(body, dict) else None
+    status = _STATUS_LOOKUP.get(str(raw_status or "").strip().lower())
+
     if status is None:
         return _error(f"status must be one of: {', '.join(STATUSES)}.", 400)
 
-    with _lock:
-        appt = appointments.get(token)
-        if appt is None:
+    connection = None
+    cursor = None
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute(
+            "SELECT appointment_id FROM tokens WHERE token_number = %s",
+            (token,),
+        )
+        row = cursor.fetchone()
+        if row is None:
             return _error(f"No appointment with token {token}.", 404)
-        appt["status"] = status
-        appt["updated_at"] = _now()
-        return jsonify(_view(appt))
+
+        if session.get("role") == "doctor":
+            visible = _visible_to_current_user(_appointment_views(cursor))
+            if not any(item["token"] == token for item in visible):
+                return _error(f"No appointment with token {token}.", 404)
+            
+        cursor.execute(
+            "UPDATE appointments SET status = %s WHERE id = %s",
+            (status, row["appointment_id"]),
+        )
+        cursor.execute(
+            "UPDATE tokens SET queue_status = %s WHERE token_number = %s",
+            (status, token),
+        )
+
+        _refresh_wait_estimates(cursor)
+        connection.commit()
+
+        appointments = _appointment_views(cursor)
+        updated = next(item for item in appointments if item["token"] == token)
+        return jsonify(updated)
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
 
 
 @app.get("/api/queue")
+@role_required("doctor", "receptionist")
 def queue():
-    """Who is being seen now, and the waiting list in token order."""
-    with _lock:
-        ordered = sorted(appointments.values(), key=lambda a: a["token"])
-        in_consultation = [_view(a) for a in ordered if a["status"] == "In Consultation"]
-        waiting = [_view(a) for a in ordered if a["status"] == "Waiting"]
-    return jsonify(
-        consultation_minutes=CONSULTATION_MINUTES,
-        in_consultation=in_consultation,
-        waiting=waiting,
-    )
+    connection = None
+    cursor = None
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        appointments = _appointment_views(cursor)
+        appointments = _visible_to_current_user(appointments)
+
+        return jsonify(
+            consultation_minutes=CONSULTATION_MINUTES,
+            in_consultation=[
+                item for item in appointments if item["status"] == "In Consultation"
+            ],
+            waiting=[item for item in appointments if item["status"] == "Waiting"],
+        )
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
 
 
-# ---- JSON errors for unknown URLs / wrong methods --------------------------
-@app.errorhandler(404)
+STAFF_COLUMNS = "id, full_name, email, role, doctor_name, is_active, created_at"
+
+
+def _staff_view(row):
+    created_at = row["created_at"]
+    return {
+        "id": row["id"],
+        "full_name": row["full_name"],
+        "email": row["email"],
+        "role": row["role"],
+        "doctor_name": row["doctor_name"],
+        "is_active": bool(row["is_active"]),
+        "created_at": created_at.isoformat() if created_at else None,
+    }
+
+
+@app.get("/api/doctors")
+@login_required
+def list_doctors():
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT doctor_name
+            FROM users
+            WHERE role = 'doctor'
+              AND is_active = TRUE
+              AND doctor_name IS NOT NULL
+            ORDER BY doctor_name
+            """
+        )
+        return jsonify([row["doctor_name"] for row in cursor.fetchall()])
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.get("/api/admin/staff")
+@role_required("admin")
+def list_staff():
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            f"""
+            SELECT {STAFF_COLUMNS}
+            FROM users
+            WHERE role IN ('doctor', 'receptionist', 'admin')
+            ORDER BY FIELD(role, 'admin', 'doctor', 'receptionist'), full_name
+            """
+        )
+        return jsonify([_staff_view(row) for row in cursor.fetchall()])
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.post("/api/admin/staff")
+@role_required("admin")
+def create_staff_account():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _error("Send the staff details as JSON.", 400)
+
+    full_name = str(body.get("full_name") or "").strip()
+    email = str(body.get("email") or "").strip().lower()
+    role = str(body.get("role") or "").strip().lower()
+    password = str(body.get("password") or "")
+    doctor_name = str(body.get("doctor_name") or "").strip() or full_name
+
+    if not full_name or not email or "@" not in email:
+        return _error("Enter a name and a valid email.", 400)
+
+    if role not in ("doctor", "receptionist"):
+        return _error("Role must be doctor or receptionist.", 400)
+
+    if len(password) < 8:
+        return _error("Password must be at least 8 characters.", 400)
+
+    if role != "doctor":
+        doctor_name = None
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute("SELECT id FROM users WHERE email = %s", (email,))
+        if cursor.fetchone():
+            return _error("An account with that email already exists.", 409)
+
+        if doctor_name:
+            cursor.execute(
+                "SELECT id FROM users WHERE role = 'doctor' AND doctor_name = %s",
+                (doctor_name,),
+            )
+            if cursor.fetchone():
+                return _error("A doctor with that appointment name already exists.", 409)
+
+        cursor.execute(
+            """
+            INSERT INTO users
+                (full_name, email, password_hash, role, doctor_name)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (full_name, email, generate_password_hash(password), role, doctor_name),
+        )
+        new_id = cursor.lastrowid
+        connection.commit()
+
+        cursor.execute(
+            f"SELECT {STAFF_COLUMNS} FROM users WHERE id = %s", (new_id,)
+        )
+        return jsonify(_staff_view(cursor.fetchone())), 201
+
+    except mysql.connector.IntegrityError:
+        if connection:
+            connection.rollback()
+        return _error("An account with that email already exists.", 409)
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.patch("/api/admin/staff/<int:user_id>/active")
+@role_required("admin")
+def set_staff_active(user_id):
+    body = request.get_json(silent=True)
+    is_active = body.get("is_active") if isinstance(body, dict) else None
+
+    if not isinstance(is_active, bool):
+        return _error("is_active must be true or false.", 400)
+
+    if user_id == session.get("user_id") and not is_active:
+        return _error("You cannot deactivate your own account.", 400)
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute(
+            """
+            SELECT id FROM users
+            WHERE id = %s AND role IN ('doctor', 'receptionist', 'admin')
+            """,
+            (user_id,),
+        )
+        if cursor.fetchone() is None:
+            return _error("Staff account not found.", 404)
+
+        cursor.execute(
+            "UPDATE users SET is_active = %s WHERE id = %s",
+            (is_active, user_id),
+        )
+        connection.commit()
+
+        cursor.execute(
+            f"SELECT {STAFF_COLUMNS} FROM users WHERE id = %s", (user_id,)
+        )
+        return jsonify(_staff_view(cursor.fetchone()))
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()
+
+
+@app.patch("/api/admin/staff/<int:user_id>/password")
+@role_required("admin")
+def reset_staff_password(user_id):
+    body = request.get_json(silent=True)
+    password = str(body.get("password") or "") if isinstance(body, dict) else ""
+
+    if len(password) < 8:
+        return _error("Password must be at least 8 characters.", 400)
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute(
+            """
+            SELECT id FROM users
+            WHERE id = %s AND role IN ('doctor', 'receptionist', 'admin')
+            """,
+            (user_id,),
+        )
+        if cursor.fetchone() is None:
+            return _error("Staff account not found.", 404)
+
+        cursor.execute(
+            "UPDATE users SET password_hash = %s WHERE id = %s",
+            (generate_password_hash(password), user_id),
+        )
+        connection.commit()
+        return jsonify(message="Password updated.")
+
+    except (mysql.connector.Error, RuntimeError, ValueError):
+        if connection:
+            connection.rollback()
+        return _database_error()
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection and connection.is_connected():
+            connection.close()@app.errorhandler(404)
 def not_found(_):
     return _error("Not found.", 404)
 
@@ -155,4 +1468,4 @@ def method_not_allowed(_):
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5000, debug=True)
+    app.run(host="0.0.0.0", port=5000, debug=False)
