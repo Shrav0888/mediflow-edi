@@ -4,3 +4,12 @@ backend/.venv/
 **/dist/
 .env
 __pycache__/
+
+# Android Studio
+**/.gradle/
+**/build/
+**/.idea/
+**/local.properties
+
+# Private uploaded records
+backend/uploads/
