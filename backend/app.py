@@ -48,6 +48,7 @@ _STATUS_LOOKUP = {status.lower(): status for status in STATUSES}
 
 _APPOINTMENT_QUERY = """
     SELECT
+        t.id AS id,
         t.token_number AS token,
         t.patient_id,
         p.full_name AS patient_name,
@@ -115,32 +116,35 @@ def role_required(*allowed_roles):
 
 
 def _refresh_wait_estimates(cursor):
-    """Update saved wait estimates based on the current queue order."""
+    """Update saved wait estimates. The queue restarts for each date."""
     cursor.execute(
         """
-        SELECT token_number, queue_status
-        FROM tokens
-        ORDER BY token_number
+        SELECT t.id, t.queue_status, a.appointment_date
+        FROM tokens AS t
+        JOIN appointments AS a ON a.id = t.appointment_id
+        ORDER BY a.appointment_date, t.token_number, t.id
         """
     )
 
     people_ahead = 0
+    current_date = None
+
     for row in cursor.fetchall():
+        if row["appointment_date"] != current_date:
+            current_date = row["appointment_date"]
+            people_ahead = 0
+
         status = row["queue_status"]
         wait_minutes = (
             people_ahead * CONSULTATION_MINUTES if status == "Waiting" else 0
         )
         cursor.execute(
-            """
-            UPDATE tokens
-            SET estimated_wait_mins = %s
-            WHERE token_number = %s
-            """,
-            (wait_minutes, row["token_number"]),
+            "UPDATE tokens SET estimated_wait_mins = %s WHERE id = %s",
+            (wait_minutes, row["id"]),
         )
         if status in ("Waiting", "In Consultation"):
             people_ahead += 1
-
+     
 
 def _appointment_views(cursor):
     """Return appointment rows in token order with current wait estimates."""
@@ -161,6 +165,7 @@ def _appointment_views(cursor):
 
         result.append(
             {
+                "id": row.get("id") or row.get("token_id") or row.get("appointment_id"),
                 "token": row["token"],
                 "patient_id": row["patient_id"],
                 "patient": row["patient_name"],
@@ -355,6 +360,7 @@ def current_user():
 def _patient_appointment_views(cursor, patient_id):
     return [
         {
+            "id": item["id"],
             "token": item["token"],
             "patient": item["patient_name"],
             "doctor": item["doctor"],
@@ -432,7 +438,13 @@ def create_patient_appointment():
         appointment_id = cursor.lastrowid
 
         cursor.execute(
-            "SELECT COALESCE(MAX(token_number), 0) + 1 AS next_token FROM tokens"
+            """
+            SELECT COALESCE(MAX(t.token_number), 0) + 1 AS next_token
+            FROM tokens AS t
+            JOIN appointments AS a ON a.id = t.appointment_id
+            WHERE a.appointment_date = %s
+            """,
+            (appointment_date,),
         )
         token = cursor.fetchone()["next_token"]
 
@@ -444,12 +456,13 @@ def create_patient_appointment():
             """,
             (appointment_id, patient_id, token, "Waiting"),
         )
+        token_id = cursor.lastrowid
 
         _refresh_wait_estimates(cursor)
         connection.commit()
 
         appointments = _patient_appointment_views(cursor, patient_id)
-        created = next(item for item in appointments if item["token"] == token)
+        created = next(item for item in appointments if item["id"] == token_id)
         return jsonify(created), 201
 
     except (mysql.connector.Error, RuntimeError, ValueError):
@@ -1035,7 +1048,13 @@ def create_appointment():
         appointment_id = cursor.lastrowid
 
         cursor.execute(
-            "SELECT COALESCE(MAX(token_number), 0) + 1 AS next_token FROM tokens"
+            """
+            SELECT COALESCE(MAX(t.token_number), 0) + 1 AS next_token
+            FROM tokens AS t
+            JOIN appointments AS a ON a.id = t.appointment_id
+            WHERE a.appointment_date = %s
+            """,
+            (appointment_date,),
         )
         token = cursor.fetchone()["next_token"]
 
@@ -1047,12 +1066,28 @@ def create_appointment():
             """,
             (appointment_id, patient_id, token, "Waiting"),
         )
+        token_id = cursor.lastrowid
 
         _refresh_wait_estimates(cursor)
         connection.commit()
 
         appointments = _appointment_views(cursor)
-        created = next(item for item in appointments if item["token"] == token)
+        created = next(
+            (
+                item for item in appointments
+                if (item.get("id") or item.get("token_id")) == token_id
+                or item.get("appointment_id") == appointment_id
+            ),
+            None,
+        )
+        if created is None:
+            created = {
+                "id": token_id,
+                "token_id": token_id,
+                "appointment_id": appointment_id,
+            }
+        else:
+            created.setdefault("id", token_id)
         return jsonify(created), 201
 
     except (mysql.connector.Error, RuntimeError, ValueError):
@@ -1102,22 +1137,20 @@ def list_appointments():
             connection.close()
 
 
-@app.get("/api/appointments/<int:token>")
+@app.get("/api/appointments/<int:token_id>")
 @role_required("doctor", "receptionist")
-def get_appointment(token):
+def get_appointment(token_id):
     connection = None
     cursor = None
     try:
         connection = get_db_connection()
         cursor = connection.cursor(dictionary=True)
-        appointments = _appointment_views(cursor)
-        appointments = _visible_to_current_user(appointments)
+        appointments = _visible_to_current_user(_appointment_views(cursor))
         appointment = next(
-            (item for item in appointments if item["token"] == token),
-            None,
+            (item for item in appointments if item["id"] == token_id), None
         )
         if appointment is None:
-            return _error(f"No appointment with token {token}.", 404)
+            return _error("Appointment not found.", 404)
         return jsonify(appointment)
     except (mysql.connector.Error, RuntimeError, ValueError):
         return _database_error()
@@ -1128,9 +1161,9 @@ def get_appointment(token):
             connection.close()
 
 
-@app.patch("/api/appointments/<int:token>/status")
+@app.patch("/api/appointments/<int:token_id>/status")
 @role_required("doctor", "receptionist")
-def update_status(token):
+def update_status(token_id):
     body = request.get_json(silent=True)
     raw_status = body.get("status") if isinstance(body, dict) else None
     status = _STATUS_LOOKUP.get(str(raw_status or "").strip().lower())
@@ -1145,32 +1178,31 @@ def update_status(token):
         cursor = connection.cursor(dictionary=True)
 
         cursor.execute(
-            "SELECT appointment_id FROM tokens WHERE token_number = %s",
-            (token,),
+            "SELECT appointment_id FROM tokens WHERE id = %s", (token_id,)
         )
         row = cursor.fetchone()
         if row is None:
-            return _error(f"No appointment with token {token}.", 404)
+            return _error("Appointment not found.", 404)
 
         if session.get("role") == "doctor":
             visible = _visible_to_current_user(_appointment_views(cursor))
-            if not any(item["token"] == token for item in visible):
-                return _error(f"No appointment with token {token}.", 404)
-            
+            if not any(item["id"] == token_id for item in visible):
+                return _error("Appointment not found.", 404)
+
         cursor.execute(
             "UPDATE appointments SET status = %s WHERE id = %s",
             (status, row["appointment_id"]),
         )
         cursor.execute(
-            "UPDATE tokens SET queue_status = %s WHERE token_number = %s",
-            (status, token),
+            "UPDATE tokens SET queue_status = %s WHERE id = %s",
+            (status, token_id),
         )
 
         _refresh_wait_estimates(cursor)
         connection.commit()
 
         appointments = _appointment_views(cursor)
-        updated = next(item for item in appointments if item["token"] == token)
+        updated = next(item for item in appointments if item["id"] == token_id)
         return jsonify(updated)
     except (mysql.connector.Error, RuntimeError, ValueError):
         if connection:
@@ -1181,7 +1213,6 @@ def update_status(token):
             cursor.close()
         if connection and connection.is_connected():
             connection.close()
-
 
 @app.get("/api/queue")
 @role_required("doctor", "receptionist")
@@ -1457,7 +1488,10 @@ def reset_staff_password(user_id):
         if cursor:
             cursor.close()
         if connection and connection.is_connected():
-            connection.close()@app.errorhandler(404)
+            connection.close()
+
+
+@app.errorhandler(404)
 def not_found(_):
     return _error("Not found.", 404)
 
