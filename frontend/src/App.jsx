@@ -7,6 +7,7 @@ import RecordsPage from './pages/RecordsPage'
 import FollowUpsPage from './pages/FollowUpsPage'
 import PatientsPage from './pages/PatientsPage'
 import AdminHome from './pages/AdminHome'
+import { greeting, titleCase } from './utils'
 
 function App() {
   const [user, setUser] = useState(null)
@@ -338,7 +339,7 @@ function App() {
           <>
             <section className="welcome-row">
               <div>
-                <h2>Good morning, {user.full_name}</h2>
+                <h2>{greeting()}, {titleCase(user.full_name)}</h2>
                 <p>Here’s what’s happening at your clinic today.</p>
               </div>
               {canBookAppointments && (

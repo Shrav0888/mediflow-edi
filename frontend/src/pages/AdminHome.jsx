@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { apiRequest } from '../api'
+import { titleCase } from '../utils'
 
 export default function AdminHome({ user, onSignOut }) {
   const [staff, setStaff] = useState([])
@@ -117,7 +118,7 @@ export default function AdminHome({ user, onSignOut }) {
           </button>
         </nav>
 
-        <div className="sidebar-note">Signed in as {user.full_name}</div>
+        <div className="sidebar-note">Signed in as {titleCase(user.full_name)}</div>
       </aside>
 
       <main className="main-content">
@@ -222,7 +223,7 @@ export default function AdminHome({ user, onSignOut }) {
                         {member.is_active ? 'Active' : 'Inactive'}
                       </div>
                       <div className="patient-info">
-                        <strong>{member.full_name}</strong>
+                        <strong>{titleCase(member.full_name)}</strong>
                         <span>{member.email}</span>
                         {member.doctor_name && (
                           <span>Shown on appointments as: {member.doctor_name}</span>
@@ -260,7 +261,7 @@ export default function AdminHome({ user, onSignOut }) {
                 <option value="" disabled>Select a person</option>
                 {staff.map((member) => (
                   <option key={member.id} value={member.id}>
-                    {member.full_name} ({member.email})
+                    {titleCase(member.full_name)} ({member.email})
                   </option>
                 ))}
               </select>

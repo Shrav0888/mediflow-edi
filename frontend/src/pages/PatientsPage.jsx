@@ -41,9 +41,9 @@ export default function PatientsPage() {
         </div>
       </div>
 
-      <label>
-        Search patients
-        <input
+        <label className="patient-search">
+          Search patients
+          <input
           type="search"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
