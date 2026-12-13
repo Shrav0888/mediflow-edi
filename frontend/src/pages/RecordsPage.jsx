@@ -147,11 +147,12 @@ export default function RecordsPage({ user }) {
             <h2>Medical records</h2>
             <p>Documents saved for patients.</p>
           </div>
-          <input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search records"
-            aria-label="Search medical records"
+            <input
+             className="records-search"
+             value={search}
+             onChange={(event) => setSearch(event.target.value)}
+             placeholder="Search records"
+             aria-label="Search medical records"
           />
         </div>
 

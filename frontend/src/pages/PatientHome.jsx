@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { apiRequest } from '../api'
 import RecordsPage from './RecordsPage'
+import { titleCase } from '../utils'
 
 export default function PatientHome({ user, onSignOut }) {
   const [tab, setTab] = useState('Appointments')
@@ -119,7 +120,7 @@ export default function PatientHome({ user, onSignOut }) {
           ))}
         </nav>
 
-        <div className="sidebar-note">Signed in as {user.full_name}</div>
+        <div className="sidebar-note">Signed in as {titleCase(user.full_name)}</div>
       </aside>
 
       <main className="main-content">
