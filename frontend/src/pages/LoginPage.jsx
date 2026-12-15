@@ -148,10 +148,9 @@ export default function LoginPage({ onSignedIn }) {
         </form>
 
         <p className="login-footer">
-          {isRegistering
-            ? 'Doctor and receptionist accounts are created by the clinic.'
-            : 'New patient? Choose Create account above.'}
-        </p>
+          {!isRegistering && (
+          <p className="login-footer">New patient? Choose Create account above.</p>
+        )}
       </section>
     </main>
   )

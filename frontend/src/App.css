@@ -949,3 +949,25 @@ button {
 .booking-form input[type="file"]::file-selector-button:hover {
   background: #117570;
 }
+
+.main-content > section {
+  margin-bottom: 24px;
+}
+
+.welcome-row {
+  margin-bottom: 28px;
+}
+
+.stat-grid {
+  margin-bottom: 28px;
+}
+
+.content-card .section-heading {
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid #edf0f4;
+}
+
+.content-card + .content-card {
+  margin-top: 8px;
+}

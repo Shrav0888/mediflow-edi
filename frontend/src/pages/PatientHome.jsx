@@ -223,7 +223,7 @@ export default function PatientHome({ user, onSignOut }) {
                   <p>You haven’t booked an appointment yet.</p>
                 ) : (
                   appointments.map((appointment) => (
-                    <div className="appointment-row" key={appointment.token}>
+                    <div className="appointment-row" key={appointment.id}>
                       <div className="time-badge">
                         {appointment.date} · {appointment.time || '—'}
                       </div>

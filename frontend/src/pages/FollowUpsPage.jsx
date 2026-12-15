@@ -5,6 +5,7 @@ export default function FollowUpsPage() {
   const [patients, setPatients] = useState([])
   const [followUps, setFollowUps] = useState([])
   const [patientId, setPatientId] = useState('')
+  const [patientSearch, setPatientSearch] = useState('')
   const [followUpDate, setFollowUpDate] = useState('')
   const [notes, setNotes] = useState('')
   const [loading, setLoading] = useState(true)
@@ -61,6 +62,7 @@ export default function FollowUpsPage() {
       )
       setNotice(`Follow-up saved for ${created.patient_name}.`)
       setPatientId('')
+      setPatientSearch('')
       setFollowUpDate('')
       setNotes('')
     } catch (requestError) {
@@ -87,6 +89,14 @@ export default function FollowUpsPage() {
     }
   }
   
+    const visiblePatients = patients.filter(
+    (patient) =>
+      String(patient.id) === patientId ||
+      patient.full_name
+        .toLowerCase()
+        .includes(patientSearch.trim().toLowerCase()),
+  )
+  
   return (
     <section className="content-card">
       <div className="section-heading">
@@ -100,22 +110,32 @@ export default function FollowUpsPage() {
       {notice && <div className="notice">{notice}</div>}
 
       <form className="booking-form" onSubmit={handleAddFollowUp}>
-        <label>
+       
+               <label>
           Patient
+          <input
+            type="search"
+            value={patientSearch}
+            onChange={(event) => setPatientSearch(event.target.value)}
+            placeholder="Type to search patients"
+          />
           <select
             value={patientId}
             onChange={(event) => setPatientId(event.target.value)}
             required
           >
-            <option value="">Select a patient</option>
-            {patients.map((patient) => (
+            <option value="">
+              {visiblePatients.length === 0
+                ? 'No matching patients'
+                : 'Select a patient'}
+            </option>
+            {visiblePatients.map((patient) => (
               <option key={patient.id} value={patient.id}>
                 {patient.full_name}
               </option>
             ))}
           </select>
         </label>
-
         <label>
           Follow-up date
           <input

@@ -75,6 +75,16 @@ function App() {
   }, [user])
 
     useEffect(() => {
+    if (!user || user.role === 'patient' || user.role === 'admin') return undefined
+
+    const timer = setInterval(() => {
+      apiRequest('/appointments').then(setAppointments).catch(() => {})
+    }, 15000)
+
+    return () => clearInterval(timer)
+  }, [user])
+  
+    useEffect(() => {
     if (user?.role !== 'receptionist') return undefined
 
     let active = true
@@ -156,27 +166,27 @@ function App() {
     }
   }
 
-  async function changeAppointmentStatus(token, status) {
-    setError('')
+  async function changeAppointmentStatus(id, status) {
+  setError('')
 
-    try {
-      const updatedAppointment = await apiRequest(
-        `/appointments/${token}/status`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({ status }),
-        },
-      )
+  try {
+    const updatedAppointment = await apiRequest(
+      `/appointments/${id}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      },
+    )
 
-      setAppointments((current) =>
-        current.map((appointment) =>
-          appointment.token === token ? updatedAppointment : appointment,
-        ),
-      )
-    } catch (requestError) {
-      setError(requestError.message || 'Could not update the appointment status.')
-    }
+    setAppointments((current) =>
+      current.map((appointment) =>
+        appointment.id === id ? updatedAppointment : appointment,
+      ),
+    )
+  } catch (requestError) {
+    setError(requestError.message || 'Could not update the appointment status.')
   }
+}
 
   async function handleSignOut() {
     try {
@@ -388,7 +398,7 @@ function App() {
                   <p>No appointments have been booked yet.</p>
                 ) : (
                   appointments.slice(0, 4).map((appointment) => (
-                    <div className="appointment-row" key={appointment.token}>
+                    <div className="appointment-row" key={appointment.id}>
                       <div className="time-badge">{appointment.time || '—'}</div>
                       <div className="patient-info">
                         <strong>{appointment.patient}</strong>
@@ -401,7 +411,7 @@ function App() {
                         className={`status-pill ${appointment.status.toLowerCase().replaceAll(' ', '-')}`}
                         value={appointment.status}
                         onChange={(event) =>
-                          changeAppointmentStatus(appointment.token, event.target.value)
+                          changeAppointmentStatus(appointment.id, event.target.value)
                         }
                         aria-label={`Status for ${appointment.patient}`}
                       >
@@ -428,7 +438,7 @@ function App() {
                   <p>No patients are waiting right now.</p>
                 ) : (
                   waitingAppointments.map((appointment) => (
-                    <div className="appointment-row" key={`queue-${appointment.token}`}>
+                    <div className="appointment-row" key={`queue-${appointment.id}`}>
                       <div className="time-badge">Token #{appointment.token}</div>
                       <div className="patient-info">
                         <strong>{appointment.patient}</strong>
@@ -463,7 +473,7 @@ function App() {
                 <p>No appointments have been booked yet.</p>
               ) : (
                 appointments.map((appointment) => (
-                  <div className="appointment-row" key={appointment.token}>
+                  <div className="appointment-row" key={appointment.id}>
                     <div className="time-badge">{appointment.time || '—'}</div>
                     <div className="patient-info">
                       <strong>{appointment.patient}</strong>
@@ -476,7 +486,7 @@ function App() {
                       className={`status-pill ${appointment.status.toLowerCase().replaceAll(' ', '-')}`}
                       value={appointment.status}
                       onChange={(event) =>
-                        changeAppointmentStatus(appointment.token, event.target.value)
+                        changeAppointmentStatus(appointment.id, event.target.value)
                       }
                       aria-label={`Status for ${appointment.patient}`}
                     >
