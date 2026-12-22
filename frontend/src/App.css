@@ -971,3 +971,177 @@ button {
 .content-card + .content-card {
   margin-top: 8px;
 }
+
+/* Spacing between dashboard blocks */
+.main-content > section {
+  margin-bottom: 24px;
+}
+
+.welcome-row {
+  margin-bottom: 28px;
+}
+
+.content-card .section-heading {
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid #edf0f4;
+}
+
+/* Appointment tabs */
+.tab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.tab-button {
+  padding: 8px 14px;
+  border: 1px solid #d5dce6;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #435166;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.tab-button.active {
+  border-color: #168c88;
+  background: #168c88;
+  color: #ffffff;
+}
+
+/* Services */
+.service-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid #edf0f4;
+}
+
+.service-name {
+  flex: 1 1 140px;
+  display: grid;
+  gap: 4px;
+}
+
+.service-name span {
+  color: #7b8797;
+  font-size: 12px;
+}
+
+.service-minutes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #7b8797;
+  font-size: 13px;
+}
+
+.service-minutes input {
+  width: 76px;
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid #d5dce6;
+  border-radius: 8px;
+}
+
+/* Doctor hours */
+.hours-form {
+  display: grid;
+  gap: 12px;
+  padding: 16px 0;
+  border-top: 1px solid #edf0f4;
+}
+
+.hours-form h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.hours-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.hours-grid label {
+  display: grid;
+  gap: 6px;
+  color: #435166;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.hours-grid input {
+  height: 42px;
+  padding: 0 10px;
+  border: 1px solid #d5dce6;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.day-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.day-pick {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border: 1px solid #d5dce6;
+  border-radius: 999px;
+  font-size: 13px;
+}
+
+@media (max-width: 760px) {
+  .hours-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Success and error messages */
+.notice {
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #e5f6ed;
+  color: #16734e;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.api-error {
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #fdecec;
+  color: #a12b2b;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+/* Cards inside a card, such as "Your place in the queue" */
+.content-card .stat-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-bottom: 0;
+}
+
+.content-card .stat-card {
+  margin: 0;
+  padding: 16px;
+}
+
+@media (max-width: 380px) {
+  .content-card .stat-grid {
+    grid-template-columns: 1fr;
+  }
+}

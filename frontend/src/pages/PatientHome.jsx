@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { apiRequest } from '../api'
 import RecordsPage from './RecordsPage'
-import { titleCase } from '../utils'
+import BookingFields from '../components/BookingFields'
+import { dateText, titleCase } from '../utils'
 
 export default function PatientHome({ user, onSignOut }) {
   const [tab, setTab] = useState('Appointments')
@@ -12,6 +13,7 @@ export default function PatientHome({ user, onSignOut }) {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [doctors, setDoctors] = useState([])
+  const [formKey, setFormKey] = useState(0)
 
   useEffect(() => {
     let active = true
@@ -70,22 +72,28 @@ export default function PatientHome({ user, onSignOut }) {
     try {
       const appointment = await apiRequest('/patient/appointments', {
         method: 'POST',
-        body: JSON.stringify({
+          body: JSON.stringify({
           doctor: formData.get('doctor'),
+          service_id: formData.get('service_id') || null,
           date: formData.get('date'),
           time: formData.get('time'),
         }),
-      })
-
+        })
+      
       setAppointments((current) => [...current, appointment])
       setNotice(`Appointment booked. Your token is #${appointment.token}.`)
-      form.reset()
+      setFormKey((key) => key + 1)
     } catch (requestError) {
       setError(requestError.message)
     } finally {
       setSaving(false)
     }
   }
+
+      const currentAppointments = appointments.filter(
+    (appointment) =>
+      !(appointment.status === 'Completed' && appointment.date < dateText()),
+  )
 
   return (
     <div className="app-shell">
@@ -185,23 +193,8 @@ export default function PatientHome({ user, onSignOut }) {
               </div>
 
               <form className="booking-form" onSubmit={bookAppointment}>
-                <label>
-                  Doctor
-                  <select name="doctor" required defaultValue="">
-                    <option value="" disabled>Select a doctor</option>
-                    {doctors.map((name) => (
-                    <option key={name}>{name}</option>
-                  ))}
-                  </select>
-                </label>
-                <label>
-                  Date
-                  <input name="date" type="date" required />
-                </label>
-                <label>
-                  Time
-                  <input name="time" type="time" required />
-                </label>
+                <BookingFields key={formKey} doctors={doctors} />
+
                 <button className="primary-button form-submit" type="submit" disabled={saving}>
                   {saving ? 'Booking…' : 'Book appointment'}
                 </button>
@@ -219,10 +212,10 @@ export default function PatientHome({ user, onSignOut }) {
               <div className="appointment-list">
                 {loading ? (
                   <p>Loading your appointments…</p>
-                ) : appointments.length === 0 ? (
+                ) : currentAppointments.length === 0 ? (
                   <p>You haven’t booked an appointment yet.</p>
                 ) : (
-                  appointments.map((appointment) => (
+                  currentAppointments.map((appointment) => (
                     <div className="appointment-row" key={appointment.id}>
                       <div className="time-badge">
                         {appointment.date} · {appointment.time || '—'}

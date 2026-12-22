@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { apiRequest } from '../api'
 import { titleCase } from '../utils'
+import ServicesPage from './ServicesPage'
+import DoctorHoursPanel from './DoctorHoursPanel'
 
 export default function AdminHome({ user, onSignOut }) {
   const [staff, setStaff] = useState([])
@@ -284,6 +286,8 @@ export default function AdminHome({ user, onSignOut }) {
             </button>
           </form>
         </section>
+              <ServicesPage />
+        <DoctorHoursPanel />
       </main>
     </div>
   )

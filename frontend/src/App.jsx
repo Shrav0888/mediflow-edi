@@ -7,21 +7,72 @@ import RecordsPage from './pages/RecordsPage'
 import FollowUpsPage from './pages/FollowUpsPage'
 import PatientsPage from './pages/PatientsPage'
 import AdminHome from './pages/AdminHome'
-import { greeting, titleCase } from './utils'
+import ServicesPage from './pages/ServicesPage'
+import BookingFields from './components/BookingFields'
+import { dateText, greeting, titleCase } from './utils'
+
+const MENU = [
+  ['Overview', '⌂'],
+  ['Appointments', '▦'],
+  ['Patients', '♙'],
+  ['Medical Records', '▤'],
+  ['Services', '✚'],
+  ['Follow-ups', '◷'],
+]
+
+const APPOINTMENT_TABS = ['Today', 'Upcoming', 'Completed', 'All']
+
+function byTime(a, b) {
+  return `${a.date} ${a.time || ''}`.localeCompare(`${b.date} ${b.time || ''}`)
+}
+
+function AppointmentRow({ appointment, onStatusChange }) {
+  const statusClass = appointment.status.toLowerCase().replaceAll(' ', '-')
+
+  return (
+    <div className="appointment-row">
+      <div className="time-badge">{appointment.time || '—'}</div>
+      <div className="patient-info">
+        <strong>{titleCase(appointment.patient)}</strong>
+        <span>
+          {appointment.doctor}
+          {appointment.service ? ` · ${appointment.service}` : ''}
+        </span>
+        <span>
+          {appointment.date} · Token #{appointment.token}
+          {appointment.status === 'Waiting' &&
+            ` · Estimated wait: ${appointment.wait ?? 0} min`}
+        </span>
+      </div>
+      <select
+        className={`status-pill ${statusClass}`}
+        value={appointment.status}
+        onChange={(event) => onStatusChange(appointment.id, event.target.value)}
+        aria-label={`Status for ${appointment.patient}`}
+      >
+        <option value="Waiting">Waiting</option>
+        <option value="In Consultation">In Consultation</option>
+        <option value="Completed">Completed</option>
+      </select>
+    </div>
+  )
+}
 
 function App() {
   const [user, setUser] = useState(null)
   const [checkingSession, setCheckingSession] = useState(true)
   const [activePage, setActivePage] = useState('Overview')
+  const [appointmentTab, setAppointmentTab] = useState('Today')
   const [appointments, setAppointments] = useState([])
+  const [patients, setPatients] = useState([])
+  const [doctors, setDoctors] = useState([])
+  const [followUpCount, setFollowUpCount] = useState(0)
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [bookingOpen, setBookingOpen] = useState(false)
   const [notice, setNotice] = useState('')
-  const [patients, setPatients] = useState([])
-  const [followUpCount, setFollowUpCount] = useState(0)
-  const [doctors, setDoctors] = useState([])
+
   const canBookAppointments = user?.role === 'receptionist'
 
   useEffect(() => {
@@ -44,53 +95,50 @@ function App() {
   }, [])
 
   useEffect(() => {
-    let active = true
-
-      if (!user || user.role === 'patient' || user.role === 'admin') {
+    if (!user || user.role === 'patient' || user.role === 'admin') {
       setAppointments([])
       setLoading(false)
-      return () => {
-        active = false
-      }
+      return undefined
     }
 
-    setLoading(true)
-    apiRequest('/appointments')
-      .then((data) => {
-        if (active) {
+    let active = true
+
+    function load(first) {
+      if (first) setLoading(true)
+
+      apiRequest('/appointments')
+        .then((data) => {
+          if (!active) return
           setAppointments(data)
-          setError('')
-        }
-      })
-      .catch((requestError) => {
-        if (active) setError(requestError.message)
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
+          if (first) setError('')
+        })
+        .catch((requestError) => {
+          if (active && first) setError(requestError.message)
+        })
+        .finally(() => {
+          if (active) setLoading(false)
+        })
+    }
+
+    load(true)
+    const timer = setInterval(() => load(false), 15000)
 
     return () => {
       active = false
+      clearInterval(timer)
     }
   }, [user])
 
-    useEffect(() => {
-    if (!user || user.role === 'patient' || user.role === 'admin') return undefined
-
-    const timer = setInterval(() => {
-      apiRequest('/appointments').then(setAppointments).catch(() => {})
-    }, 15000)
-
-    return () => clearInterval(timer)
-  }, [user])
-  
-    useEffect(() => {
+  useEffect(() => {
     if (user?.role !== 'receptionist') return undefined
 
     let active = true
-    apiRequest('/patients')
-      .then((rows) => {
-        if (active) setPatients(rows)
+
+    Promise.all([apiRequest('/patients'), apiRequest('/doctors')])
+      .then(([patientRows, doctorNames]) => {
+        if (!active) return
+        setPatients(patientRows)
+        setDoctors(doctorNames)
       })
       .catch(() => {})
 
@@ -98,17 +146,21 @@ function App() {
       active = false
     }
   }, [user])
-  
-    useEffect(() => {
+
+  useEffect(() => {
     if (!user || user.role === 'patient' || user.role === 'admin') return undefined
 
     let active = true
+
     apiRequest('/follow-ups')
       .then((rows) => {
         if (!active) return
-        const now = new Date()
-        const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-        setFollowUpCount(rows.filter((row) => row.follow_up_date >= today).length)
+        const today = dateText()
+        setFollowUpCount(
+          rows.filter(
+            (row) => row.follow_up_date >= today && row.status !== 'Completed',
+          ).length,
+        )
       })
       .catch(() => {})
 
@@ -116,21 +168,6 @@ function App() {
       active = false
     }
   }, [user, activePage])
-
-    useEffect(() => {
-    if (user?.role !== 'receptionist') return undefined
-
-    let active = true
-    apiRequest('/doctors')
-      .then((names) => {
-        if (active) setDoctors(names)
-      })
-      .catch(() => {})
-
-    return () => {
-      active = false
-    }
-  }, [user])
 
   async function addAppointment(event) {
     event.preventDefault()
@@ -148,17 +185,22 @@ function App() {
           patient_id: formData.get('patient_id') || null,
           patient_name: (formData.get('patient') || '').trim(),
           doctor: formData.get('doctor'),
+          service_id: formData.get('service_id') || null,
           date: formData.get('date'),
           time: formData.get('time'),
         }),
       })
 
       setAppointments((current) => [...current, newAppointment])
+      apiRequest('/appointments').then(setAppointments).catch(() => {})
       apiRequest('/patients').then(setPatients).catch(() => {})
-      setNotice(`Appointment booked for ${newAppointment.patient}.`)
+
+      setNotice(
+        `Appointment booked for ${titleCase(newAppointment.patient)}. Token #${newAppointment.token}.`,
+      )
       setBookingOpen(false)
       setActivePage('Appointments')
-      form.reset()
+      setAppointmentTab(newAppointment.date === dateText() ? 'Today' : 'Upcoming')
     } catch (requestError) {
       setError(requestError.message || 'Could not connect to the MediFlow backend.')
     } finally {
@@ -167,26 +209,24 @@ function App() {
   }
 
   async function changeAppointmentStatus(id, status) {
-  setError('')
+    setError('')
 
-  try {
-    const updatedAppointment = await apiRequest(
-      `/appointments/${id}/status`,
-      {
+    try {
+      const updatedAppointment = await apiRequest(`/appointments/${id}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status }),
-      },
-    )
+      })
 
-    setAppointments((current) =>
-      current.map((appointment) =>
-        appointment.id === id ? updatedAppointment : appointment,
-      ),
-    )
-  } catch (requestError) {
-    setError(requestError.message || 'Could not update the appointment status.')
+      setAppointments((current) =>
+        current.map((appointment) =>
+          appointment.id === id ? updatedAppointment : appointment,
+        ),
+      )
+      apiRequest('/appointments').then(setAppointments).catch(() => {})
+    } catch (requestError) {
+      setError(requestError.message || 'Could not update the appointment status.')
+    }
   }
-}
 
   async function handleSignOut() {
     try {
@@ -198,18 +238,34 @@ function App() {
       setAppointments([])
       setBookingOpen(false)
       setNotice('')
+      setActivePage('Overview')
     }
   }
 
-  const waitingAppointments = appointments.filter(
-    (appointment) => appointment.status === 'Waiting',
+  const today = dateText()
+  const todaysAppointments = appointments.filter((item) => item.date === today)
+  const activeToday = todaysAppointments.filter((item) => item.status !== 'Completed')
+  const waitingToday = todaysAppointments.filter((item) => item.status === 'Waiting')
+  const upcomingAppointments = appointments.filter(
+    (item) => item.date > today && item.status !== 'Completed',
   )
+  const completedAppointments = appointments.filter((item) => item.status === 'Completed')
+
+  const tabLists = {
+    Today: [...todaysAppointments].sort(byTime),
+    Upcoming: [...upcomingAppointments].sort(byTime),
+    Completed: [...completedAppointments].sort((a, b) => byTime(b, a)),
+    All: [...appointments].sort(byTime),
+  }
+  const shownAppointments = tabLists[appointmentTab]
 
   const todayLabel = new Intl.DateTimeFormat('en-IN', {
     weekday: 'long',
     month: 'long',
     day: 'numeric',
-  }).format(new Date()).toUpperCase()
+  })
+    .format(new Date())
+    .toUpperCase()
 
   if (checkingSession) {
     return <main style={{ padding: 32 }}>Checking sign-in…</main>
@@ -218,11 +274,11 @@ function App() {
   if (!user) {
     return <LoginPage onSignedIn={setUser} />
   }
-  
+
   if (user.role === 'admin') {
     return <AdminHome user={user} onSignOut={handleSignOut} />
   }
-  
+
   if (user.role === 'patient') {
     return <PatientHome user={user} onSignOut={handleSignOut} />
   }
@@ -240,15 +296,9 @@ function App() {
 
         <p className="nav-label">WORKSPACE</p>
         <nav className="navigation">
-          {[
-            ['Overview', '⌂'],
-            ['Appointments', '▦'],
-            ['Patients', '♙'],
-            ['Medical Records', '▤'],
-            ['Follow-ups', '◷'],
-          ]
-            .filter(([label]) => !(label === 'Medical Records' && user.role === 'receptionist'))
-            .map(([label, icon]) => (
+          {MENU.filter(
+            ([label]) => !(label === 'Medical Records' && user.role === 'receptionist'),
+          ).map(([label, icon]) => (
             <button
               className={`nav-item ${activePage === label ? 'active' : ''}`}
               key={label}
@@ -300,7 +350,7 @@ function App() {
             <div className="section-heading">
               <div>
                 <h2>New appointment</h2>
-                <p>Enter the patient and visit details.</p>
+                <p>Choose the patient, doctor, service and a free time slot.</p>
               </div>
               <button className="text-button" onClick={() => setBookingOpen(false)}>
                 Cancel
@@ -308,13 +358,13 @@ function App() {
             </div>
 
             <form className="booking-form" onSubmit={addAppointment}>
-                           <label>
+              <label>
                 Existing patient
                 <select name="patient_id" defaultValue="">
                   <option value="">New patient (enter name below)</option>
                   {patients.map((patient) => (
                     <option key={patient.id} value={patient.id}>
-                      {patient.full_name}
+                      {titleCase(patient.full_name)}
                     </option>
                   ))}
                 </select>
@@ -323,24 +373,14 @@ function App() {
                 New patient name (only if not in the list)
                 <input name="patient" placeholder="e.g. Anaya Deshmukh" />
               </label>
-              <label>
-                Doctor
-                <select name="doctor" required defaultValue="">
-                  <option value="" disabled>Select a doctor</option>
-                    {doctors.map((name) => (
-                     <option key={name}>{name}</option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Date
-                <input name="date" type="date" required />
-              </label>
-              <label>
-                Time
-                <input name="time" type="time" required />
-              </label>
-              <button className="primary-button form-submit" type="submit" disabled={submitting}>
+
+              <BookingFields doctors={doctors} />
+
+              <button
+                className="primary-button form-submit"
+                type="submit"
+                disabled={submitting}
+              >
                 {submitting ? 'Saving...' : 'Confirm appointment'}
               </button>
             </form>
@@ -349,7 +389,9 @@ function App() {
           <>
             <section className="welcome-row">
               <div>
-                <h2>{greeting()}, {titleCase(user.full_name)}</h2>
+                <h2>
+                  {greeting()}, {titleCase(user.full_name)}
+                </h2>
                 <p>Here’s what’s happening at your clinic today.</p>
               </div>
               {canBookAppointments && (
@@ -363,13 +405,13 @@ function App() {
               <article className="stat-card">
                 <span className="stat-icon blue">▦</span>
                 <p>Today’s appointments</p>
-                <strong>{appointments.length}</strong>
+                <strong>{todaysAppointments.length}</strong>
                 <small>Scheduled visits</small>
               </article>
               <article className="stat-card">
                 <span className="stat-icon green">♙</span>
                 <p>Patients in queue</p>
-                <strong>{waitingAppointments.length}</strong>
+                <strong>{waitingToday.length}</strong>
                 <small>Waiting to be seen</small>
               </article>
               <article className="stat-card">
@@ -384,7 +426,7 @@ function App() {
               <div className="section-heading">
                 <div>
                   <h2>Today’s appointments</h2>
-                  <p>Your latest scheduled visits</p>
+                  <p>Active visits for today</p>
                 </div>
                 <button className="text-button" onClick={() => setActivePage('Appointments')}>
                   View all
@@ -394,33 +436,19 @@ function App() {
               <div className="appointment-list">
                 {loading ? (
                   <p>Loading appointments…</p>
-                ) : appointments.length === 0 ? (
-                  <p>No appointments have been booked yet.</p>
+                ) : activeToday.length === 0 ? (
+                  <p>No active appointments for today.</p>
                 ) : (
-                  appointments.slice(0, 4).map((appointment) => (
-                    <div className="appointment-row" key={appointment.id}>
-                      <div className="time-badge">{appointment.time || '—'}</div>
-                      <div className="patient-info">
-                        <strong>{appointment.patient}</strong>
-                        <span>{appointment.doctor}</span>
-                        <span>
-                          Token #{appointment.token} · Estimated wait: {appointment.wait ?? 0} min
-                        </span>
-                      </div>
-                      <select
-                        className={`status-pill ${appointment.status.toLowerCase().replaceAll(' ', '-')}`}
-                        value={appointment.status}
-                        onChange={(event) =>
-                          changeAppointmentStatus(appointment.id, event.target.value)
-                        }
-                        aria-label={`Status for ${appointment.patient}`}
-                      >
-                        <option value="Waiting">Waiting</option>
-                        <option value="In Consultation">In Consultation</option>
-                        <option value="Completed">Completed</option>
-                      </select>
-                    </div>
-                  ))
+                  [...activeToday]
+                    .sort(byTime)
+                    .slice(0, 4)
+                    .map((appointment) => (
+                      <AppointmentRow
+                        key={appointment.id}
+                        appointment={appointment}
+                        onStatusChange={changeAppointmentStatus}
+                      />
+                    ))
                 )}
               </div>
             </section>
@@ -429,19 +457,19 @@ function App() {
               <div className="section-heading">
                 <div>
                   <h2>Queue preview</h2>
-                  <p>Patients currently waiting</p>
+                  <p>Patients currently waiting today</p>
                 </div>
               </div>
 
               <div className="appointment-list">
-                {waitingAppointments.length === 0 ? (
+                {waitingToday.length === 0 ? (
                   <p>No patients are waiting right now.</p>
                 ) : (
-                  waitingAppointments.map((appointment) => (
+                  waitingToday.map((appointment) => (
                     <div className="appointment-row" key={`queue-${appointment.id}`}>
                       <div className="time-badge">Token #{appointment.token}</div>
                       <div className="patient-info">
-                        <strong>{appointment.patient}</strong>
+                        <strong>{titleCase(appointment.patient)}</strong>
                         <span>
                           {appointment.doctor} · Estimated wait: {appointment.wait ?? 0} min
                         </span>
@@ -458,6 +486,7 @@ function App() {
             <div className="section-heading">
               <div>
                 <h2>Appointment list</h2>
+                <p>Completed visits move out of Today once the day ends.</p>
               </div>
               {canBookAppointments && (
                 <button className="primary-button" onClick={() => setBookingOpen(true)}>
@@ -466,53 +495,50 @@ function App() {
               )}
             </div>
 
+            <div className="tab-bar">
+              {APPOINTMENT_TABS.map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  className={`tab-button ${appointmentTab === tab ? 'active' : ''}`}
+                  onClick={() => setAppointmentTab(tab)}
+                >
+                  {tab} ({tabLists[tab].length})
+                </button>
+              ))}
+            </div>
+
             <div className="appointment-list">
               {loading ? (
                 <p>Loading appointments…</p>
-              ) : appointments.length === 0 ? (
-                <p>No appointments have been booked yet.</p>
+              ) : shownAppointments.length === 0 ? (
+                <p>No appointments in this view.</p>
               ) : (
-                appointments.map((appointment) => (
-                  <div className="appointment-row" key={appointment.id}>
-                    <div className="time-badge">{appointment.time || '—'}</div>
-                    <div className="patient-info">
-                      <strong>{appointment.patient}</strong>
-                      <span>{appointment.doctor}</span>
-                      <span>
-                        Token #{appointment.token} · Estimated wait: {appointment.wait ?? 0} min
-                      </span>
-                    </div>
-                    <select
-                      className={`status-pill ${appointment.status.toLowerCase().replaceAll(' ', '-')}`}
-                      value={appointment.status}
-                      onChange={(event) =>
-                        changeAppointmentStatus(appointment.id, event.target.value)
-                      }
-                      aria-label={`Status for ${appointment.patient}`}
-                    >
-                      <option value="Waiting">Waiting</option>
-                      <option value="In Consultation">In Consultation</option>
-                      <option value="Completed">Completed</option>
-                    </select>
-                  </div>
+                shownAppointments.map((appointment) => (
+                  <AppointmentRow
+                    key={appointment.id}
+                    appointment={appointment}
+                    onStatusChange={changeAppointmentStatus}
+                  />
                 ))
               )}
             </div>
           </section>
+        ) : activePage === 'Patients' ? (
+          <PatientsPage />
         ) : activePage === 'Medical Records' ? (
-  <RecordsPage user={user} />
-   ) : activePage === 'Follow-ups' ? (
-   <FollowUpsPage />
-   ) : activePage === 'Patients' ? (
-  <PatientsPage />
-   ) : (
+          <RecordsPage user={user} />
+        ) : activePage === 'Follow-ups' ? (
+          <FollowUpsPage />
+        ) : activePage === 'Services' ? (
+          <ServicesPage />
+        ) : (
           <section className="content-card coming-soon">
             <span className="stat-icon blue">✦</span>
             <h2>{activePage}</h2>
+            <p>Coming soon.</p>
           </section>
         )}
-
-        
       </main>
     </div>
   )

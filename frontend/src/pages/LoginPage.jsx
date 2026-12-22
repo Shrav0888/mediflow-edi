@@ -151,6 +151,7 @@ export default function LoginPage({ onSignedIn }) {
           {!isRegistering && (
           <p className="login-footer">New patient? Choose Create account above.</p>
         )}
+        </p>
       </section>
     </main>
   )
