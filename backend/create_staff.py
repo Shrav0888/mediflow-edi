@@ -1,6 +1,6 @@
 from getpass import getpass
 
-import mysql.connector
+import psycopg
 from app import get_db_connection
 from werkzeug.security import generate_password_hash
 
@@ -53,20 +53,20 @@ def main():
         connection.commit()
         print(f"Created {role} account for {email}.")
 
-    except mysql.connector.IntegrityError:
+    except psycopg.IntegrityError:
         if connection:
             connection.rollback()
         print("That email already has an account.")
 
-    except (mysql.connector.Error, RuntimeError, ValueError):
+    except (psycopg.Error, RuntimeError, ValueError):
         if connection:
             connection.rollback()
-        print("Could not create the account. Check that MySQL is running.")
+        print("Could not create the account. Check the database connection settings.")
 
     finally:
         if cursor:
             cursor.close()
-        if connection and connection.is_connected():
+        if connection and not connection.closed:
             connection.close()
 
 
