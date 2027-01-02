@@ -949,3 +949,123 @@ button {
 .booking-form input[type="file"]::file-selector-button:hover {
   background: #117570;
 }
+/* Subtle medical illustrations */
+.login-page {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 15% 15%, #2a6270 0%, transparent 55%),
+    linear-gradient(135deg, #14263c, #1b3a52 65%, #167b78);
+}
+
+.login-page::before {
+  content: "";
+  position: absolute;
+  inset: -24px;
+  z-index: -1;
+  pointer-events: none;
+  background: url("./medical-pattern.svg") repeat;
+  background-size: 420px 340px;
+  filter: brightness(0) invert(1);
+  opacity: .17;
+  animation: medical-drift 28s ease-in-out infinite alternate;
+}
+
+.login-card {
+  position: relative;
+  box-shadow: 0 20px 60px #081c3038;
+}
+
+.main-content {
+  background-color: #f2f7f8;
+  background-image: linear-gradient(#f2f7f8e8, #f2f7f8e8),
+    url("./medical-pattern.svg");
+  background-size: auto, 420px 340px;
+}
+
+@keyframes medical-drift {
+  from { transform: translate(0, 0); }
+  to { transform: translate(16px, 12px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-page::before { animation: none; }
+}
+
+
+/* Shared motion for sign in and all clinic dashboards */
+@keyframes mediflow-enter {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.login-card,
+.main-content .content-card,
+.main-content .booking-panel,
+.main-content .stat-card {
+  animation: mediflow-enter 320ms ease-out both;
+}
+
+.stat-grid .stat-card:nth-child(2) { animation-delay: 45ms; }
+.stat-grid .stat-card:nth-child(3) { animation-delay: 90ms; }
+.stat-grid .stat-card:nth-child(4) { animation-delay: 135ms; }
+
+.stat-card,
+.content-card {
+  transition: box-shadow 180ms ease, border-color 180ms ease;
+}
+
+@media (hover: hover) {
+  .stat-card:hover,
+  .content-card:hover {
+    box-shadow: 0 8px 24px #173b5014;
+  }
+}
+
+.nav-item,
+.nav-link,
+.login-tab,
+.primary-button,
+.login-submit,
+.text-button,
+.login-show {
+  transition: background-color 160ms ease, color 160ms ease,
+    box-shadow 160ms ease, transform 160ms ease;
+}
+
+.primary-button:active,
+.login-submit:active {
+  transform: scale(.98);
+}
+
+.notice,
+.api-error,
+.login-error {
+  animation: mediflow-enter 220ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-card,
+  .main-content .content-card,
+  .main-content .booking-panel,
+  .main-content .stat-card,
+  .notice,
+  .api-error,
+  .login-error {
+    animation: none;
+  }
+  .stat-card,
+  .content-card,
+  .nav-item,
+  .nav-link,
+  .login-tab,
+  .primary-button,
+  .login-submit,
+  .text-button,
+  .login-show {
+    transition: none;
+  }
+  .primary-button:active,
+  .login-submit:active { transform: none; }
+}
+
